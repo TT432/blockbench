@@ -26,8 +26,11 @@ import zlib from 'node:zlib'
  *     （反馈 #267：5.3.72 安装包 + 新渲染层 payload 时回滚入口必然报「无法读取版本列表」）。
  * 3 — 屏幕取色改为主进程自绘覆盖层（bb-pick-screen-color），旧主程序没有该 handler
  *     （反馈 #382：旧原生取色器在现代 Windows 上覆盖层全黑）。
+ * 4 — 自动化实例改为主进程后台呈现（showInactive + 屏外 + opacity 0 + skipTaskbar），
+ *     由主进程读环境变量决定窗口呈现方式，旧主程序只有 show()/maximize()，
+ *     无法保证自动化实例不抢前台（见 docs/sop/automation-instance.md）。
  */
-export const MAIN_VERSION = 3;
+export const MAIN_VERSION = 4;
 
 export const DEFAULT_MANIFEST_URL = 'https://github.com/TT432/blockbench/releases/latest/download/update.json';
 export const RELEASES_PAGE_URL = 'https://github.com/TT432/blockbench/releases/latest';

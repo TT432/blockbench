@@ -10,6 +10,20 @@ interface ChangelogEntry {
 
 const COMMUNITY_CHANGELOG: ChangelogEntry[] = [
 	{
+		version: '5.4.21',
+		changes: [
+			'修复#394：关键帧栏填入长内容出现滚动条后，不再与下方面板重叠挤压；长内容只在关键帧栏内部滚动，短内容观感不变',
+			'修复#395：绘画界面撤回后不再出现「撤回没反应」或「撤回后再也画不上」——撤回的像素改为立即写回，不再被后续解码覆盖；没有落下任何像素的笔画也不再残留一个撤销步骤',
+			'修复#396：全局对称开启时，面与面几乎重合的方块现在能正常绘制，镜像笔触会落在互为镜像的那一块上；像素去重改为按方块与面区分，不再吞掉合法的镜像落点',
+			'修复#397：拖动带 molang 表达式的关键帧时，不再每次移动都套一层括号、也不再重复叠加数值；曲线编辑器整体缩放不再把表达式变成 NaN',
+			'修复#399：带定位点的工程在动画模式下切换标签页时，粒子发射器不再残留在旧工程里、也不会在后台空转',
+			'修复#383：缩放的数轴锁定现在在视口里拖拽缩放手柄时也生效（按第一个选中方块的朝向，只改各方块厚度、方块之间不移动）；该开关改为持久化设置项，位于「设置 → 社区版功能」与元素面板「尺寸」行尾的锁按钮，两处同步',
+			'修复#393：智能复制组断开「组属性链接」后，在组内编辑旋转、缩放、拉伸时对侧改为按「对侧自身值 + 增量」同步，不再整份照抄源的绝对值',
+			'调整：社区版功能开关全部默认关闭——新增 76 项功能开关，并把既有的 23 个默认开启的开关改为默认关闭。开关位于「设置 → 社区版功能」，关闭时对应菜单项与按钮不再显示，需要逐项手动开启。老用户此前已保存过的开关值保持不变，全新安装默认为关',
+			'修复：新建贴图时「从剪贴板导入序列帧」在桌面端会报 clipboard 未定义，现已可用',
+		],
+	},
+	{
 		version: '5.4.20',
 		date: '2026-11-25',
 		changes: [
@@ -896,7 +910,11 @@ BARS.defineActions(() => {
 	new Action('community_changelog', {
 		icon: 'history_edu',
 		category: 'blockbench',
+		// 社区版开关 community_help_menu_entry 默认关闭：帮助菜单里的社区版更新日志入口随之隐藏
+		condition: () => Settings.get('community_help_menu_entry'),
 		click() {
+			// 首行守卫：condition 之外的旁路调用也不生效
+			if (!Settings.get('community_help_menu_entry')) return;
 			let lines: HTMLElement[] = [];
 			for (let entry of COMMUNITY_CHANGELOG) {
 				let title = Interface.createElement('h3', {
