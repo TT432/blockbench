@@ -5,7 +5,6 @@ import { Filesystem } from '../file_system';
 import { Easings } from '../lib/easing';
 import { markerColors } from '../marker_colors';
 import { effectLookupRef } from './effect_path';
-import { buildBedrockExportNames, setLastExportNames, reportExportNames } from '../formats/bedrock/export_names';
 
 export class AnimationControllerState {
 	constructor(controller, data = 0) {
@@ -63,23 +62,6 @@ export class AnimationControllerState {
 		if (data.animations instanceof Array) {
 			let previous_animations = this.animations.slice();
 			this.animations.empty();
-			// 反馈#261：文件里的短名是「规范化后的导出短名」（内部名不合规时两者不同），
-			// 内部短名/saved_name 都可能匹配不上，需要按本次导出映射反查
-			let export_short_lookup = null;
-			const findByExportShort = (key) => {
-				if (!key) return null;
-				if (!export_short_lookup) {
-					export_short_lookup = new Map();
-					try {
-						let export_names = buildBedrockExportNames();
-						Animation.all.forEach(anim => {
-							let short = export_names.animationShort(anim);
-							if (short && !export_short_lookup.has(short)) export_short_lookup.set(short, anim);
-						});
-					} catch (error) {}
-				}
-				return export_short_lookup.get(key) ?? null;
-			};
 			data.animations.forEach(a => {
 				let animation = previous_animations.find(a1 => a1.uuid == a.uuid) ?? {
 					uuid: guid(),
@@ -93,11 +75,9 @@ export class AnimationControllerState {
 				} else if (typeof a == 'object' || typeof a == 'string') {
 					// Bedrock
 					let key = typeof a == 'object' ? Object.keys(a)[0] : a;
-					// 反馈#257：内部名可任意、文件键为合规导出名，先按内部短名匹配，再按文件键兜底
-					// 反馈#261：兜底再按「规范化导出短名」反查（内部名不合规时文件里存的就是导出短名）
-					let anim_match = Animation.all.find(anim => anim.getShortName() == key) ?? Animation.all.find(anim => anim.saved_name == key) ?? findByExportShort(key);
+					let anim_match = Animation.all.find(anim => anim.getShortName() == key);
 					Object.assign(animation, {
-						key: anim_match ? anim_match.getShortName() : (key || ''),
+						key: key || '',
 						animation: anim_match ? anim_match.uuid : '',// UUID
 						blend_value: (typeof a == 'object' && a[key]) || ''
 					});
@@ -209,15 +189,13 @@ export class AnimationControllerState {
 		copy.position = this.position ? {x: this.position.x, y: this.position.y} : null;
 		return copy;
 	}
-	compileForBedrock(export_names) {
-		export_names = export_names ?? buildBedrockExportNames();
+	compileForBedrock() {
 		let object = {};
 		if (this.animations.length) {
 			object.animations = this.animations.map(animation => {
-				let exported_key = export_names.animationShortByLink(animation);
 				return animation.blend_value.trim()
-					? new oneLiner({[exported_key]: expandCustomMolang(animation.blend_value.trim())})
-					: exported_key;
+					? new oneLiner({[animation.key]: expandCustomMolang(animation.blend_value.trim())})
+					: animation.key;
 			})
 		}
 		['on_entry', 'on_exit'].forEach(type => {
@@ -233,7 +211,7 @@ export class AnimationControllerState {
 			object.particle_effects = this.particles.map(particle => {
 				return {
 					effect: particle.effect || '',
-					locator: particle.locator ? export_names.locatorName(particle.locator) : undefined,
+					locator: particle.locator || undefined,
 					bind_to_actor: particle.bind_to_actor ? undefined : false,
 					pre_effect_script: particle.pre_effect_script ? expandCustomMolang(particle.pre_effect_script) : undefined
 				}
@@ -985,9 +963,7 @@ export class AnimationController extends AnimationItem {
 		})
 		return copy;
 	}
-	compileForBedrock(export_names) {
-		export_names = export_names ?? buildBedrockExportNames();
-		setLastExportNames(export_names);
+	compileForBedrock() {
 		let object = {};
 		if (!this.states.length) return object;
 
@@ -996,7 +972,7 @@ export class AnimationController extends AnimationItem {
 
 		object.states = {};
 		this.states.forEach(state => {
-			object.states[state.name] = state.compileForBedrock(export_names);
+			object.states[state.name] = state.compileForBedrock();
 		})
 
 		Blockbench.dispatchEvent('compile_bedrock_animation_controller', {animation_controller: this, json: object});
@@ -1019,13 +995,10 @@ export class AnimationController extends AnimationItem {
 			})
 			return;
 		}
-		let export_names = buildBedrockExportNames();
-		setLastExportNames(export_names);
-		let exported_name = export_names.controller(this);
 		let content = {
 			format_version: '1.19.0',
 			animation_controllers: {
-				[exported_name]: this.compileForBedrock(export_names)
+				[this.name]: this.compileForBedrock()
 			}
 		}
 		if (isApp && this.path) {
@@ -1057,10 +1030,10 @@ export class AnimationController extends AnimationItem {
 					}
 				}
 				if (data) {
-					let animation = content.animation_controllers[exported_name];
+					let animation = content.animation_controllers[this.name];
 					content = data;
-					if (this.saved_name && this.saved_name !== exported_name) delete content.animation_controllers[this.saved_name];
-					content.animation_controllers[exported_name] = animation;
+					if (this.saved_name && this.saved_name !== this.name) delete content.animation_controllers[this.saved_name];
+					content.animation_controllers[this.name] = animation;
 
 					// Improve JSON formatting
 					for (let key in data.animation_controllers) {
@@ -1084,7 +1057,7 @@ export class AnimationController extends AnimationItem {
 
 					// Sort
 					let file_keys = Object.keys(content.animation_controllers);
-					let anim_keys = Animation.all.filter(anim => anim.path == this.path).map(anim => export_names.animation(anim));
+					let anim_keys = Animation.all.filter(anim => anim.path == this.path).map(anim => anim.name);
 					let changes = false;
 					let index = 0;
 
@@ -1113,9 +1086,8 @@ export class AnimationController extends AnimationItem {
 			// Write
 			Blockbench.writeFile(this.path, {content: compileJSON(content)}, (real_path) => {
 				this.saved = true;
-				this.saved_name = exported_name;
+				this.saved_name = this.name;
 				this.path = real_path;
-				reportExportNames();
 			});
 
 		} else {
@@ -1130,8 +1102,6 @@ export class AnimationController extends AnimationItem {
 			}, (real_path) => {
 				this.path == real_path;
 				this.saved = true;
-				this.saved_name = exported_name;
-				reportExportNames();
 			})
 		}
 		return this;

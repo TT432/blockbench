@@ -4,7 +4,6 @@ import { currentwindow, dialog, fs } from "../../native_apis";
 import VersionUtil from '../../util/version_util'
 import {animation_codec} from "./bedrock_animation"
 import "./animation_controller_codec"
-import { buildBedrockExportNames, setLastExportNames, reportExportNames, mapBindingLiterals } from "./export_names";
 import { loadBedrockCollisionFromJSON } from "./bedrock_voxel_shape";
 
 if (isApp) {
@@ -975,7 +974,7 @@ window.calculateVisibleBox = calculateVisibleBox;
 		}
 		return template;
 	}
-	function compileGroup(g, export_names) {
+	function compileGroup(g) {
 		if (g.type !== 'group') return;
 		if (g.export == false) {
 			function hasChildrenToExport(node) {
@@ -993,9 +992,9 @@ window.calculateVisibleBox = calculateVisibleBox;
 		if (g.children.length && g.children.allAre(c => c instanceof BoundingBox)) return;
 		//Bone
 		var bone = {}
-		bone.name = export_names.bone(g)
+		bone.name = g.name
 		if (g.parent.type === 'group') {
-			bone.parent = export_names.bone(g.parent)
+			bone.parent = g.parent.name
 		}
 		bone.pivot = g.origin.slice()
 		bone.pivot[0] *= -1
@@ -1005,7 +1004,7 @@ window.calculateVisibleBox = calculateVisibleBox;
 			bone.rotation[1] *= -1;
 		}
 		if (g.bedrock_binding) {
-			bone.binding = mapBindingLiterals(g.bedrock_binding, export_names)
+			bone.binding = g.bedrock_binding
 		}
 		if (g.reset) {
 			bone.reset = true
@@ -1029,7 +1028,7 @@ window.calculateVisibleBox = calculateVisibleBox;
 					cubes.push(template);
 
 				} else if (obj instanceof Locator || obj instanceof NullObject) {
-					let key = export_names.locator(obj);
+					let key = obj.name;
 					if (obj instanceof NullObject) key = '_null_' + key;
 					let offset = obj.position.slice();
 					offset[0] *= -1;
@@ -1256,15 +1255,6 @@ function applyOffset(bones, offset) {
 	}
 }
 
-/**
- * #256：导出名称报告只在用户发起的导出动作中弹出。
- * Smart Save（Ctrl+S）会把上次的导出文件重写一遍，同样经过 write() → afterSave()，
- * 但那是保存而不是导出，不能弹报告。
- * Codec 构造函数只把白名单方法拷贝到实例（Merge.function），对象字面量里的普通
- * 数据字段不会出现在实例上，所以这里必须用模块级变量而不是 codec 的字段。
- */
-let bedrock_export_depth = 0;
-
 var codec = new Codec('bedrock', {
 	name: 'Bedrock Model',
 	extension: 'json',
@@ -1334,10 +1324,6 @@ var codec = new Codec('bedrock', {
 	compile(options) {
 		if (options === undefined) options = {}
 
-		// 导出名称映射：内部任意名称在导出时规范化（见 export_names.js）
-		const export_names = buildBedrockExportNames();
-		setLastExportNames(export_names);
-
 		var entitymodel = {}
 		var main_tag = {
 			format_version: getFormatVersion(),
@@ -1371,7 +1357,7 @@ var codec = new Codec('bedrock', {
 			groups.splice(0, 0, group);
 		}
 		groups.forEach((group) => {
-			let bone = compileGroup(group, export_names);
+			let bone = compileGroup(group);
 			if (bone) bones.push(bone)
 		})
 
@@ -1409,30 +1395,6 @@ var codec = new Codec('bedrock', {
 		} else {
 			return autoStringify(main_tag)
 		}
-	},
-	async export(options) {
-		bedrock_export_depth++;
-		try {
-			await Codec.prototype.export.call(this, options);
-		} finally {
-			bedrock_export_depth--;
-		}
-	},
-	async writeCollection(collection) {
-		bedrock_export_depth++;
-		try {
-			await Codec.prototype.writeCollection.call(this, collection);
-		} finally {
-			bedrock_export_depth--;
-		}
-	},
-	afterSave(path) {
-		Codec.prototype.afterSave.call(this, path);
-		if (bedrock_export_depth) reportExportNames();
-	},
-	afterDownload(path) {
-		Codec.prototype.afterDownload.call(this, path);
-		if (bedrock_export_depth) reportExportNames();
 	},
 	overwrite(content, path, cb) {
 		var data, index;

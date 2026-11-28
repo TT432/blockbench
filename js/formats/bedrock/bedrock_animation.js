@@ -1,5 +1,4 @@
 import { fs } from "../../native_apis"
-import { buildBedrockExportNames, setLastExportNames, reportExportNames, mapKeyframeLocators } from "./export_names"
 
 export const animation_codec = new AnimationCodec('bedrock', {
 
@@ -441,9 +440,7 @@ export const animation_codec = new AnimationCodec('bedrock', {
 		})
 	},
 	// MARK: Export
-	compileAnimation(animation, export_names) {
-		export_names = export_names ?? buildBedrockExportNames();
-		setLastExportNames(export_names);
+	compileAnimation(animation) {
 		let ani_tag = {};
 
 		if (animation.loop == 'hold') {
@@ -467,11 +464,11 @@ export const animation_codec = new AnimationCodec('bedrock', {
 
 				animator.sound.sort((kf1, kf2) => (kf1.time - kf2.time)).forEach(kf => {
 					if (!ani_tag.sound_effects) ani_tag.sound_effects = {};
-					ani_tag.sound_effects[kf.getTimecodeString()] = mapKeyframeLocators(kf.compileBedrockKeyframe(), export_names);
+					ani_tag.sound_effects[kf.getTimecodeString()] = kf.compileBedrockKeyframe();
 				})
 				animator.particle.sort((kf1, kf2) => (kf1.time - kf2.time)).forEach(kf => {
 					if (!ani_tag.particle_effects) ani_tag.particle_effects = {};
-					ani_tag.particle_effects[kf.getTimecodeString()] = mapKeyframeLocators(kf.compileBedrockKeyframe(), export_names);
+					ani_tag.particle_effects[kf.getTimecodeString()] = kf.compileBedrockKeyframe();
 				})
 				animator.timeline.sort((kf1, kf2) => (kf1.time - kf2.time)).forEach(kf => {
 					if (!ani_tag.timeline) ani_tag.timeline = {};
@@ -481,7 +478,7 @@ export const animation_codec = new AnimationCodec('bedrock', {
 			} else if (animator.type == 'bone') {
 
 				var group = animator.getGroup(); 
-				var bone_tag = ani_tag.bones[group ? export_names.bone(group) : export_names.boneName(animator.name, animator.uuid)] = {};
+				var bone_tag = ani_tag.bones[group ? group.name : animator.name] = {};
 				if (animator.rotation_global) {
 					bone_tag.relative_to = {rotation: 'entity'};
 					bone_tag.rotation = [0, 0, 0.01];
@@ -559,8 +556,7 @@ export const animation_codec = new AnimationCodec('bedrock', {
 		let sample_rate = settings.animation_sample_rate.value;
 		for (let uuid in ik_samples) {
 			let group = OutlinerNode.uuids[uuid];
-			let ik_animator = animation.animators[uuid];
-			var bone_tag = ani_tag.bones[group ? export_names.bone(group) : export_names.boneName(ik_animator?.name ?? uuid, uuid)] = {};
+			var bone_tag = ani_tag.bones[group ? group.name : animator.name] = {};
 			bone_tag.rotation = {};
 			ik_samples[uuid].forEach((rotation, i) => {
 				let timecode = trimFloatNumber(Timeline.snapTime(i / sample_rate, animation)).toString();
@@ -580,11 +576,9 @@ export const animation_codec = new AnimationCodec('bedrock', {
 	},
 	compileFile(animations) {
 		var compiled_animations = {}
-		let export_names = buildBedrockExportNames();
-		setLastExportNames(export_names);
 		animations.forEach((a) => {
-			let ani_tag = this.compileAnimation(a, export_names);
-			compiled_animations[export_names.animation(a)] = ani_tag;
+			let ani_tag = this.compileAnimation(a);
+			compiled_animations[a.name] = ani_tag;
 		})
 		return {
 			format_version: '1.8.0',
@@ -607,13 +601,10 @@ export const animation_codec = new AnimationCodec('bedrock', {
 			})
 			return;
 		}
-		let export_names = buildBedrockExportNames();
-		setLastExportNames(export_names);
-		let exported_name = export_names.animation(animation);
 		let content = {
 			format_version: '1.8.0',
 			animations: {
-				[exported_name]: this.compileAnimation(animation, export_names)
+				[animation.name]: this.compileAnimation(animation)
 			}
 		}
 		if (isApp && animation.path) {
@@ -645,14 +636,14 @@ export const animation_codec = new AnimationCodec('bedrock', {
 					}
 				}
 				if (data) {
-					let animation_json = content.animations[exported_name];
+					let animation_json = content.animations[animation.name];
 					content = data;
-					if (animation.saved_name && animation.saved_name !== exported_name) delete content.animations[animation.saved_name];
-					content.animations[exported_name] = animation_json;
+					if (animation.saved_name && animation.saved_name !== animation.name) delete content.animations[animation.saved_name];
+					content.animations[animation.name] = animation_json;
 
 					// Sort
 					let file_keys = Object.keys(content.animations);
-					let anim_keys = Animation.all.filter(anim => anim.path == animation.path).map(anim => export_names.animation(anim));
+					let anim_keys = Animation.all.filter(anim => anim.path == animation.path).map(anim => anim.name);
 					let changes = false;
 					let index = 0;
 
@@ -681,9 +672,8 @@ export const animation_codec = new AnimationCodec('bedrock', {
 			// Write
 			Blockbench.writeFile(animation.path, {content: compileJSON(content)}, (real_path) => {
 				animation.saved = true;
-				animation.saved_name = exported_name;
+				animation.saved_name = animation.name;
 				animation.path = real_path;
-				reportExportNames();
 			});
 
 		} else {
@@ -698,8 +688,6 @@ export const animation_codec = new AnimationCodec('bedrock', {
 			}, (real_path) => {
 				animation.path == real_path;
 				animation.saved = true;
-				animation.saved_name = exported_name;
-				reportExportNames();
 			})
 		}
 	},
@@ -750,21 +738,21 @@ export const animation_codec = new AnimationCodec('bedrock', {
 					a.path = new_path;
 					a.saved = true;
 				})
-				reportExportNames();
 			})
 		}
 	},
 	deleteAnimationFromFile(animation) {
 		let content = fs.readFileSync(animation.path, 'utf-8');
 		let json = autoParseJSON(content, false);
-		let exported_name = buildBedrockExportNames().animation(animation);
-		if (json && json.animations && json.animations[exported_name]) {
-			delete json.animations[exported_name];
+		if (json && json.animations && json.animations[animation.name]) {
+			delete json.animations[animation.name];
 			Blockbench.writeFile(animation.path, {content: compileJSON(json)});
 			Undo.history.last().before.animations[animation.uuid].saved = false
 		}
 	}
 })
 
-// 注意：编辑动画属性时不再改写内部名称（trim / 空白转下划线）。
-// 内部名称允许任意字符，不合规的名称在导出时由 export_names.js 映射为合规名称。
+Blockbench.on('edit_animation_properties', ({animation}) => {
+	if (AnimationCodec.getCodec() != animation_codec) return;
+	animation.name = animation.name.trim().replace(/\s+/g, '_');
+});
