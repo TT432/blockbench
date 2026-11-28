@@ -328,6 +328,9 @@ export function getRotateSelectedGroups() {
  * 该选项不可见时（当前工具不是旋转工具）仍读它保存的值，默认 local（工具栏默认值）。
  */
 export function getRotate90Space() {
+	// 开关 community_rotate90_coordinate_space（默认关闭）关闭时一律按世界轴旋转，
+	// 不识别「旋转空间」工具栏选项——与上游「六个 90° 按钮永远按世界轴」一致。
+	if (!Settings.get('community_rotate90_coordinate_space')) return 'global';
 	let value = BarItems.rotation_space && BarItems.rotation_space.value;
 	return (value === 'parent' || value === 'local') ? value : 'global';
 }
@@ -417,6 +420,9 @@ export function rotateSelected(axis, steps) {
 	if (!steps) steps = 1
 	let own_pivot = !!Settings.get('community_rotate_own_pivot');
 	let space = getRotate90Space();
+	// 开关 community_rotate90_nested_group（默认关闭）：关闭时组节点完全不参与 90° 旋转
+	// （origin / rotation 原地不动），即上游行为；方块 / 网格仍照常 roll()，普通 90° 旋转不受影响。
+	let group_rigid = !!Settings.get('community_rotate90_nested_group');
 	// 关闭自身枢轴时的原版枢轴：骨架构架=首个选中组、居中网格=世界原点、其余=首个选中元素
 	let legacy_origin;
 	if (!own_pivot) {
@@ -435,7 +441,7 @@ export function rotateSelected(axis, steps) {
 	// 反馈#286：自身空间 + 旋转轴锁定开启时，「变换 → 旋转」的六个 90° 按钮共用
 	// 「首个所选组/元素」的自身坐标帧，避免多选时每个块绕各自的局部轴转而出现轴向冲突
 	let local_lock_frame = null;
-	if (space === 'local' && BarItems.rotation_slider_local_axis_lock?.value) {
+	if (space === 'local' && axisLockActive(BarItems.rotation_slider_local_axis_lock)) {
 		let reference = getLocalAxisLockReference();
 		if (reference?.mesh) local_lock_frame = getNodeRotationQuaternion(reference);
 	}
@@ -458,7 +464,10 @@ export function rotateSelected(axis, steps) {
 			let pivot_is_own = pivot[0] === root.origin[0] && pivot[1] === root.origin[1] && pivot[2] === root.origin[2];
 			// 单轴旋转限制格式的方块无法表达任意欧拉角（组不受限）
 			let limited_cube = Format.rotation_limit === true && root instanceof Cube;
-			if (pivot_is_own && !limited_cube) {
+			// 组刚体开关关闭时，组不再承担「把结果写成旋转值」这种表达方式（回退上游：组原地不动），
+			// 否则组会停在原处而内部方块被写进旋转值，与关闭语义冲突。
+			let group_can_node_rotate = !(root instanceof Group) || group_rigid;
+			if (pivot_is_own && !limited_cube && group_can_node_rotate) {
 				// 帧非直角：方块盒子坐标无法表达旋转结果，改为写子树根的旋转值。
 				// 数据侧旋转 Q 写成 Q·R（世界 = A·Q·A⁻¹，子级随层级跟随，无需逐级改坐标）；
 				// 枢轴必须是子树根自身的 origin —— 换枢轴时该表示不成立，走下面的兜底。
@@ -482,6 +491,8 @@ export function rotateSelected(axis, steps) {
 	})
 	groups.forEach(function(group) {
 		let plan = getPlan(group);
+		// 开关 community_rotate90_nested_group 关闭时组原地不动（上游行为）
+		if (!group_rigid) return;
 		if (plan.node_rotation) return;
 		rotateGroupRigid(group, plan.turn.axis, plan.turn.steps, new THREE.Vector3().fromArray(plan.pivot), getRollQuaternion(plan.turn.axis, plan.turn.steps));
 	})
@@ -1053,17 +1064,45 @@ export function getLocalAxisInWorld(node, axis) {
 	node.mesh.updateWorldMatrix(true, false);
 	return new THREE.Vector3().setFromMatrixColumn(node.mesh.matrixWorld, axis).normalize();
 }
-/** #220：位置/旋转的自身轴锁定开关（按工具取；其它工具没有锁定）。 */
+/**
+ * 反馈#383：把世界方向映射到「该对象自身的哪一根局部轴最接近」，返回 0/1/2。
+ * 滑条层（resizeOnAxis）与 gizmo 层（edit_transform.js resize_tool.onMove 的锁分支）共用同一个换算，
+ * 保证两条路径对同一个方块取到同一根轴。node.mesh 缺失时返回 null（调用方自行回落 gizmo 轴）。
+ */
+export function getClosestLocalAxis(node, world_axis) {
+	if (!world_axis || !node.mesh) return null;
+	let frame = getAncestorChainQuaternion(node).multiply(getNodeRotationQuaternion(node)).invert();
+	let local = world_axis.clone().applyQuaternion(frame);
+	let absolute = [Math.abs(local.x), Math.abs(local.y), Math.abs(local.z)];
+	return absolute.indexOf(Math.max(...absolute));
+}
+/** #220：位置/旋转的自身轴锁定开关（按工具取；其它工具没有锁定）。反馈#383：尺寸 gizmo 也接同一把锁。 */
 export function getAxisLockToggle(tool_id) {
 	if (tool_id === 'move_tool') return BarItems.position_slider_local_axis_lock;
 	if (tool_id === 'rotate_tool') return BarItems.rotation_slider_local_axis_lock;
+	if (tool_id === 'resize_tool') return BarItems.size_slider_local_axis_lock;
+}
+/**
+ * 社区版开关 community_axis_lock_own_transform（默认关）：自身位置/旋转轴锁定的总开关。
+ * 位置与旋转两个工具条 Toggle 以 linked_setting 共用该设置（按钮状态恒与设置一致），
+ * 这里是所有读取点的唯一判定口：开关关着时无论按钮状态如何都视为「未锁定」。
+ * 尺寸锁（community_size_axis_lock）是另一个独立设置，不走这里。
+ */
+export function axisLockActive(toggle) {
+	if (!toggle?.value) return false;
+	return !!Settings.get('community_axis_lock_own_transform');
 }
 /** #220：锁定生效时的参考元素（首个所选方块或组）；开关关闭或不在自身空间时为 undefined。 */
 export function getAxisLockReference(tool_id = Toolbox.selected?.id) {
 	let toggle = getAxisLockToggle(tool_id);
-	if (!toggle || !toggle.value) return;
-	let space = tool_id === 'rotate_tool' ? BarItems.rotation_space?.value : BarItems.transform_space?.value;
-	if (space !== 'local') return;
+	// 社区版开关关闭时一律视为未锁定（尺寸锁不受它影响：那个锁有自己的设置项）
+	if (!toggle || !toggle.value || !axisLockActive(toggle)) return;
+	// 反馈#383：尺寸 gizmo 的朝向本来就恒取首个所选对象的自身帧（见 edit_transform.js 的 resize 分支），
+	// 「变换空间」下拉对 resize 没有实际作用，因此锁不按空间闸门，直接以首个所选对象为参考。
+	if (tool_id !== 'resize_tool') {
+		let space = tool_id === 'rotate_tool' ? BarItems.rotation_space?.value : BarItems.transform_space?.value;
+		if (space !== 'local') return;
+	}
 	let reference = getLocalAxisLockReference();
 	return reference?.mesh ? reference : undefined;
 }
@@ -1713,7 +1752,7 @@ export function compensateGroupRotationFixedWorld(group, q_old, q_new) {
 export function getRotationUndoAspects() {
 	let elements = Outliner.selected.filter(el => el.getTypeBehavior('rotatable')).slice();
 	let groups = Group.multi_selected.slice();
-	if (Modes.edit && BarItems.fixed_world_position?.value) {
+	if (Modes.edit && Settings.get('community_fixed_world_position') && BarItems.fixed_world_position?.value) {
 		let rotated = getRotationObjects() || [];
 		let rotated_groups = rotated.filter(o => o instanceof Group);
 		if (rotated_groups.length) {
@@ -1794,7 +1833,7 @@ export function rotateOnAxis(modify, axis, slider, lock_local_axis = false) {
 		let mesh = obj.mesh;
 		// 编号68：固定世界位置——捕获组旋转前朝向，分支写值后补偿后代
 		let fwp_q_old;
-		if (obj instanceof Group && Modes.edit && BarItems.fixed_world_position?.value && obj.children.length) {
+		if (obj instanceof Group && Modes.edit && Settings.get('community_fixed_world_position') && BarItems.fixed_world_position?.value && obj.children.length) {
 			let order = obj.mesh?.rotation?.order || Format.euler_order || 'ZYX';
 			fwp_q_old = new THREE.Quaternion().setFromEuler(new THREE.Euler(
 				Math.degToRad(obj.rotation[0]),
@@ -2060,7 +2099,7 @@ BARS.defineActions(function() {
 		return delta / component;
 	}
 	function moveOnAxis(modify, axis) {
-		let axis_lock_reference = toggle_pos_axis_lock.value && BarItems.transform_space.value == 'local' && getLocalAxisLockReference();
+		let axis_lock_reference = axisLockActive(toggle_pos_axis_lock) && BarItems.transform_space.value == 'local' && getLocalAxisLockReference();
 		if (axis_lock_reference?.mesh) {
 			let old_value = getPos(axis);
 			let new_value = modify(old_value);
@@ -2148,7 +2187,7 @@ BARS.defineActions(function() {
 		}
 		// 反馈#231：自身轴锁定（套组场景）下移动的是所选组本身（`moveSelectionInWorldAxis` 移动组 origin），
 		// 读数必须同源，否则滑块停在子元素的局部坐标上、拖动时数值回弹。
-		const axis_lock_reads_group = toggle_pos_axis_lock.value && BarItems.transform_space.value == 'local';
+		const axis_lock_reads_group = axisLockActive(toggle_pos_axis_lock) && BarItems.transform_space.value == 'local';
 		if ((toggle_pos_per_element.value == false || axis_lock_reads_group) && Group.first_selected) {
 			return Group.first_selected.origin[axis];
 		}
@@ -2178,7 +2217,7 @@ BARS.defineActions(function() {
 	function getPositionSliderUndoGroups() {
 		const smart_group = getSmartInstanceTransformGroup();
 		if (smart_group) return [smart_group];
-		if (toggle_pos_axis_lock.value && BarItems.transform_space.value == 'local' && Format.bone_rig && Group.first_selected) {
+		if (axisLockActive(toggle_pos_axis_lock) && BarItems.transform_space.value == 'local' && Format.bone_rig && Group.first_selected) {
 			let groups = [];
 			for (let group of Group.multi_selected) {
 				group.forEachChild(child => groups.safePush(child), Group, true);
@@ -2189,7 +2228,7 @@ BARS.defineActions(function() {
 	}
 	function getPositionSliderUndoElements() {
 		let elements = Outliner.selected.slice();
-		if (toggle_pos_axis_lock.value && BarItems.transform_space.value == 'local' && Format.bone_rig) {
+		if (axisLockActive(toggle_pos_axis_lock) && BarItems.transform_space.value == 'local' && Format.bone_rig) {
 			for (let group of Group.multi_selected) {
 				group.forEachChild(child => {
 					if (child instanceof Group == false) elements.safePush(child);
@@ -2268,11 +2307,22 @@ BARS.defineActions(function() {
 		}
 	})
 
+	// 社区版开关 community_axis_lock_own_transform（默认关）：位置/旋转的自身轴锁定总开关。
+	// 两个锁按钮共用这一个设置（linked_setting 双向同步），按钮状态恒与设置一致；
+	// 关闭时按钮不可用（condition 读设置），且所有读取点经 axisLockActive() 一律视为未锁定。
 	let toggle_pos_axis_lock = new Toggle('position_slider_local_axis_lock', {
 		icon: 'lock',
 		default: false,
 		category: 'transform',
-		condition: slider_pos_common_options.condition,
+		linked_setting: 'community_axis_lock_own_transform',
+		condition: () => Settings.get('community_axis_lock_own_transform') && Condition(slider_pos_common_options.condition),
+		onChange(value) {
+			// 总开关关着时按钮必须落回关闭态，避免「按钮亮着但锁定不生效」
+			if (value && !Settings.get('community_axis_lock_own_transform')) {
+				BarItems.position_slider_local_axis_lock.value = false;
+				BarItems.position_slider_local_axis_lock.updateEnabledState();
+			}
+		}
 	})
 
 
@@ -2290,13 +2340,11 @@ BARS.defineActions(function() {
 		// 方块之间不移动（提交人确认的方案②）。
 		const lock_reference = BarItems.size_slider_local_axis_lock?.value ? getLocalAxisLockReference() : null;
 		const lock_world_axis = lock_reference?.mesh ? getLocalAxisInWorld(lock_reference, axis) : null;
-		/** 把参考轴换算到该对象自己的局部轴，取最接近的一根 */
+		/** 把参考轴换算到该对象自己的局部轴，取最接近的一根（反馈#383：与 gizmo 层共用 getClosestLocalAxis） */
 		function localAxisFor(obj) {
-			if (!lock_world_axis || !obj.mesh) return axis;
-			let frame = getAncestorChainQuaternion(obj).multiply(getNodeRotationQuaternion(obj)).invert();
-			let local = lock_world_axis.clone().applyQuaternion(frame);
-			let absolute = [Math.abs(local.x), Math.abs(local.y), Math.abs(local.z)];
-			return absolute.indexOf(Math.max(...absolute));
+			if (!lock_world_axis) return axis;
+			let closest = getClosestLocalAxis(obj, lock_world_axis);
+			return closest == null ? axis : closest;
 		}
 		Outliner.selected.forEach(function(obj, i) {
 			if (obj.getTypeBehavior('resizable')) {
@@ -2441,12 +2489,14 @@ BARS.defineActions(function() {
 		category: 'transform',
 		condition: () => ((getSmartInstanceTransformGroup() || (Outliner.selected[0] && (Outliner.selected[0].getTypeBehavior('resizable') || Outliner.selected[0].getTypeBehavior('scalable')))) && Modes.edit),
 	})
-	// 反馈#383：尺寸滑块的自身轴锁定——开启后三根尺寸滑条沿「第一个选中」对象的自身轴缩放，
-	// 每个方块只改自己的厚度、位置不动（与位置/旋转的锁定同一参考口径）
+	// 反馈#383：尺寸的自身轴锁定——开启后三根尺寸滑条与视口里的尺寸 gizmo 都沿「第一个选中」对象的自身轴缩放，
+	// 每个方块只改自己的厚度、位置不动（与位置/旋转的锁定同一参考口径）。
+	// 开关本体是设置项 community_size_axis_lock（设置 → 社区版功能），这里只是它的同名工具条按钮：
+	// linked_setting 让按钮与设置双向同步，滑条层与 gizmo 层读的是同一个值。
 	new Toggle('size_slider_local_axis_lock', {
 		icon: 'lock',
-		default: false,
 		category: 'transform',
+		linked_setting: 'community_size_axis_lock',
 		condition: () => ((getSmartInstanceTransformGroup() || (Outliner.selected[0] && (Outliner.selected[0].getTypeBehavior('resizable') || Outliner.selected[0].getTypeBehavior('scalable')))) && Modes.edit),
 	})
 	//Inflate
@@ -2634,7 +2684,7 @@ BARS.defineActions(function() {
 			if (ref) return ref.rotation[0];
 		},
 		change: function(modify) {
-			rotateOnAxis(modify, 0, true, toggle_rotation_axis_lock.value)
+			rotateOnAxis(modify, 0, true, axisLockActive(toggle_rotation_axis_lock))
 			Canvas.updatePositions()
 		},
 		setAbsolute: function(value) {
@@ -2666,7 +2716,7 @@ BARS.defineActions(function() {
 			if (ref) return ref.rotation[1];
 		},
 		change: function(modify) {
-			rotateOnAxis(modify, 1, true, toggle_rotation_axis_lock.value)
+			rotateOnAxis(modify, 1, true, axisLockActive(toggle_rotation_axis_lock))
 			Canvas.updatePositions()
 		},
 		setAbsolute: function(value) {
@@ -2698,7 +2748,7 @@ BARS.defineActions(function() {
 			if (ref) return ref.rotation[2];
 		},
 		change: function(modify) {
-			rotateOnAxis(modify, 2, true, toggle_rotation_axis_lock.value)
+			rotateOnAxis(modify, 2, true, axisLockActive(toggle_rotation_axis_lock))
 			Canvas.updatePositions()
 		},
 		setAbsolute: function(value) {
@@ -2721,7 +2771,15 @@ BARS.defineActions(function() {
 		icon: 'lock',
 		default: false,
 		category: 'transform',
-		condition: () => ((Modes.edit || Modes.pose) && getRotationObjects()),
+		// 与位置锁共用 community_axis_lock_own_transform（见上方 toggle_pos_axis_lock 的说明）
+		linked_setting: 'community_axis_lock_own_transform',
+		condition: () => !!Settings.get('community_axis_lock_own_transform') && (Modes.edit || Modes.pose) && !!getRotationObjects(),
+		onChange(value) {
+			if (value && !Settings.get('community_axis_lock_own_transform')) {
+				BarItems.rotation_slider_local_axis_lock.value = false;
+				BarItems.rotation_slider_local_axis_lock.updateEnabledState();
+			}
+		}
 	})
 
 	// 反馈#276：翻转轴面偏移滑条 + 轴面可视化 + 「以块中心为翻转轴面」
@@ -3088,10 +3146,13 @@ BARS.defineActions(function() {
 	})
 
 	// 编号68：固定世界位置——打开后旋转组时，内部块/组的世界位置保持不变（旋转值相应吸收逆旋转）
+	// 开关 community_fixed_world_position（默认关闭）是这个按钮的正式开关：linked_setting 让按钮状态恒与
+	// 设置一致（关闭时按钮处于未按下状态、点了就是打开开关），读取点另外再判一次开关值。
 	new Toggle('fixed_world_position', {
 		icon: 'fas.fa-anchor',
 		default: false,
 		category: 'transform',
+		linked_setting: 'community_fixed_world_position',
 		condition: () => Modes.edit && Format.bone_rig && !!Group.first_selected,
 	})
 
@@ -3538,6 +3599,8 @@ BARS.defineActions(function() {
 		click(e) {moveElementsRelative(1, 1, e)}
 	})
 
+	// 反馈#167：快捷键/工具栏「切换可见」对组是否生效由社区版开关 community_toggle_visibility_group 控制
+	// （默认关＝原版：只作用于元素）。守卫在 toggleElementProperty() 首部的节点收集处，此处只是入口，不重复判。
 	new Toggle('toggle_visibility', {
 		icon: 'visibility',
 		category: 'transform',

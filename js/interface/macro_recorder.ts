@@ -179,6 +179,21 @@ function wait(ms: number) {
 	return promise;
 }
 /**
+ * 社区版开关 community_macro_recorder（默认关闭）：宏录制与批量重放的**主功能**开关。
+ * 关闭时面板不进侧栏面板列表、8 个 macro_* 动作的 condition 全假、执行函数首行也挡一次。
+ */
+function macroFeatureEnabled(): boolean {
+	return typeof Settings != 'undefined' && !!Settings.get('community_macro_recorder');
+}
+/**
+ * 社区版开关 community_macro_library（默认关闭）：宏库是主功能的**子区**。
+ * 优先级：主功能关闭时子区一律不生效——所以这里要求两个开关同时为开，
+ * 子区开关单独打开也不会读盘、不会在面板里出现宏库区块。
+ */
+function macroLibraryEnabled(): boolean {
+	return macroFeatureEnabled() && !!Settings.get('community_macro_library');
+}
+/**
  * 录制时的选区是否等于「全选」（反馈#359）。判定口径与 `SharedActions.select_all` 一致：
  * 全部未锁定元素 + 全部根组。全选状态下节点名字对别的模型毫无意义，照原样录下来会让
  * 「全选 → 创建材质」这类批量操作在每个模型上都因为名字对不上而被跳过。
@@ -366,6 +381,8 @@ const MacroRecorder = {
 
 	// MARK: 录制
 	start() {
+		// 社区版开关 community_macro_recorder 默认关闭：主功能关闭时录制不启动
+		if (!macroFeatureEnabled()) return;
 		if (this.playing || this.recording) return;
 		this.installHooks();
 		this.recording = true;
@@ -384,10 +401,26 @@ const MacroRecorder = {
 		this.refreshToolbar();
 	},
 	toggleRecord() {
+		// 社区版开关 community_macro_recorder 默认关闭：主功能关闭时录制不启动
+		if (!macroFeatureEnabled()) return;
 		if (this.recording) this.stop();
 		else this.start();
 	},
+	/**
+	 * 主功能开关被关闭时的收尾（由 setup_settings.js 的 onChange 调用）：
+	 * 停掉正在进行的录制/回放，面板与工具栏随之复位。已录制的步骤表与宏库列表原样保留，
+	 * 重新开启后仍然在（不会因为关一次开关就把用户的数据清掉）。
+	 */
+	stopFeature() {
+		if (this.recording) this.stop();
+		if (this.playing) this.cancelPlayback();
+		this.pending_step = null;
+		this.refreshToolbar();
+		this.changed();
+	},
 	clear() {
+		// 社区版开关 community_macro_recorder 默认关闭
+		if (!macroFeatureEnabled()) return;
 		if (this.recording) this.stop();
 		// 回放中点清空：已经跑起来的循环必须一起停，否则它会继续往清空后的面板里写日志
 		// （反馈#362 的图：步骤表空了、日志还在刷）
@@ -1051,6 +1084,8 @@ const MacroRecorder = {
 		BARS.updateConditions();
 	},
 	async play(context: {file?: string, name?: string} | null = null, reset_cancel = true) {
+		// 社区版开关 community_macro_recorder 默认关闭：主功能关闭时不回放
+		if (!macroFeatureEnabled()) return;
 		if (this.playing) return;
 		if (this.recording) this.stop();
 		if (!this.steps.length) {
@@ -1094,6 +1129,8 @@ const MacroRecorder = {
 	},
 	/** 批量：文件夹里全部 .bbmodel 逐个打开后重放同一套步骤 */
 	async playBatch() {
+		// 社区版开关 community_macro_recorder 默认关闭：主功能关闭时不批量重放
+		if (!macroFeatureEnabled()) return;
 		if (!isApp) {
 			Blockbench.showQuickMessage(tl('message.macro.batch_desktop_only'), 2500);
 			return;
@@ -1159,6 +1196,8 @@ const MacroRecorder = {
 	// MARK: 宏库（反馈#390）
 	/** 把宏文件记进面板的宏库（同一路径/同名覆盖），并持久化路径列表 */
 	rememberMacro(entry: {name: string, path?: string, steps: MacroStep[]}) {
+		// 宏库是子区：主功能或子区任一关闭时不记条目、也不写 localStorage
+		if (!macroLibraryEnabled()) return;
 		let index = this.library.findIndex(item => entry.path
 			? item.path == entry.path
 			: (!item.path && item.name == entry.name));
@@ -1188,12 +1227,18 @@ const MacroRecorder = {
 	},
 	/** 启动时把上次导入/保存过的宏文件重新读进面板（文件不在了的条目跳过） */
 	restoreLibrary() {
+		// 宏录制主功能（community_macro_recorder）与宏库子区（community_macro_library）都默认关闭：
+		// 主功能关闭时子区一律不生效，两个开关同时为开才读盘、才往面板里塞条目
+		//（两个开关的 onChange 打开时都会调到这里补读一次）
+		if (!macroLibraryEnabled()) return;
 		if (!isApp) return;
 		let saved: {name?: string, path?: string}[] = [];
 		try { saved = JSON.parse(localStorage.getItem('macro_library') || '[]'); } catch (error) {}
 		if (!Array.isArray(saved) || !saved.length) return;
 		for (let item of saved) {
 			if (!item || typeof item.path != 'string') continue;
+			// 已读过的路径不重复加入（开关反复开关 / 启动后手动触发时避免条目翻倍）
+			if (this.library.some(entry => entry.path === item.path)) continue;
 			try {
 				let steps = readMacroFile(fs.readFileSync(item.path, 'utf8'));
 				this.library.push({
@@ -1235,6 +1280,8 @@ const MacroRecorder = {
 		this.changed();
 	},
 	save() {
+		// 社区版开关 community_macro_recorder 默认关闭
+		if (!macroFeatureEnabled()) return;
 		if (!this.steps.length) {
 			Blockbench.showQuickMessage(tl('message.macro.empty'), 2000);
 			return;
@@ -1252,6 +1299,8 @@ const MacroRecorder = {
 		});
 	},
 	load() {
+		// 社区版开关 community_macro_recorder 默认关闭
+		if (!macroFeatureEnabled()) return;
 		Blockbench.import({
 			resource_id: 'macro',
 			type: tl('macro.file_type'),
@@ -1314,12 +1363,17 @@ Object.assign(window, {MacroRecorder});
 
 // 反馈#390：启动时把上次导入/保存过的宏文件读回面板（桌面端按路径重新读取文件内容；
 // 文件被移走的条目自动跳过，不会在面板里留下点不开的条目）
-MacroRecorder.restoreLibrary();
+// 社区版开关 community_macro_recorder / community_macro_library 都默认关闭：读盘动作也由开关守卫
+// （restoreLibrary 内部再挡一次，主功能关闭时子区一律不生效）
+if (macroLibraryEnabled()) MacroRecorder.restoreLibrary();
 
 // MARK: 面板
 Interface.definePanels(() => {
 	new Panel('macro', {
 		icon: 'done_all',
+		// 社区版开关 community_macro_recorder 默认关闭：关闭时面板不出现在「视图 → 面板」列表、
+		// 容器由 updateInterfacePanels() 从侧栏摘下；面板 Vue 实例与已录制的步骤表都不动。
+		condition: () => macroFeatureEnabled(),
 		growable: true,
 		resizable: true,
 		optional: true,
@@ -1378,6 +1432,11 @@ Interface.definePanels(() => {
 				removeLibrary(index: number) {
 					MacroRecorder.removeLibraryEntry(index);
 				},
+				// 社区版开关 community_macro_recorder / community_macro_library 默认关闭：
+				// 主功能关闭时面板本身就不出现；宏库区块还要子区开关同时为开
+				libraryEnabled() {
+					return macroLibraryEnabled();
+				},
 			},
 			template: `
 				<div id="macro_panel">
@@ -1385,7 +1444,7 @@ Interface.definePanels(() => {
 						<i class="material-icons">fiber_manual_record</i>
 						{{ t('macro.recording') }}
 					</p>
-					<div class="macro_library" v-if="recorder.library.length">
+					<div class="macro_library" v-if="libraryEnabled() && recorder.library.length">
 						<p class="macro_library_title">{{ t('macro.library') }}</p>
 						<ul class="list macro_library_list">
 							<li
@@ -1445,13 +1504,16 @@ Interface.definePanels(() => {
 });
 
 // MARK: 动作
+// 社区版开关 community_macro_recorder 默认关闭：8 个动作的 condition 里读开关（工具栏/菜单入口随之隐藏），
+// 执行函数首行再挡一次（快捷键、命令面板等旁路入口不生效）。
 BARS.defineActions(() => {
 	new Action('macro_record', {
 		name: 'action.macro_record',
 		icon: 'fiber_manual_record',
 		category: 'tools',
-		condition: () => !!Project,
+		condition: () => macroFeatureEnabled() && !!Project,
 		click() {
+			if (!macroFeatureEnabled()) return;
 			MacroRecorder.toggleRecord();
 		},
 	});
@@ -1459,8 +1521,9 @@ BARS.defineActions(() => {
 		name: 'action.macro_play',
 		icon: 'play_arrow',
 		category: 'tools',
-		condition: () => !!Project && !MacroRecorder.playing,
+		condition: () => macroFeatureEnabled() && !!Project && !MacroRecorder.playing,
 		click() {
+			if (!macroFeatureEnabled()) return;
 			MacroRecorder.play();
 		},
 	});
@@ -1469,8 +1532,9 @@ BARS.defineActions(() => {
 		icon: 'stop',
 		category: 'tools',
 		// 只在回放/批量进行时出现（反馈#362）：这是从「一直在跑、只能清空宏」里脱身的出口
-		condition: () => MacroRecorder.playing,
+		condition: () => macroFeatureEnabled() && MacroRecorder.playing,
 		click() {
+			// 「停止」是回放中的脱身出口，不做开关守卫：关闭主功能时 stopFeature() 也会走到这里
 			MacroRecorder.cancelPlayback();
 		},
 	});
@@ -1478,8 +1542,9 @@ BARS.defineActions(() => {
 		name: 'action.macro_batch',
 		icon: 'folder_copy',
 		category: 'tools',
-		condition: () => isApp && !MacroRecorder.playing,
+		condition: () => macroFeatureEnabled() && isApp && !MacroRecorder.playing,
 		click() {
+			if (!macroFeatureEnabled()) return;
 			MacroRecorder.playBatch();
 		},
 	});
@@ -1487,7 +1552,9 @@ BARS.defineActions(() => {
 		name: 'action.macro_save',
 		icon: 'save',
 		category: 'tools',
+		condition: () => macroFeatureEnabled(),
 		click() {
+			if (!macroFeatureEnabled()) return;
 			MacroRecorder.save();
 		},
 	});
@@ -1495,7 +1562,9 @@ BARS.defineActions(() => {
 		name: 'action.macro_load',
 		icon: 'folder_open',
 		category: 'tools',
+		condition: () => macroFeatureEnabled(),
 		click() {
+			if (!macroFeatureEnabled()) return;
 			MacroRecorder.load();
 		},
 	});
@@ -1504,8 +1573,9 @@ BARS.defineActions(() => {
 		icon: 'undo',
 		category: 'tools',
 		// 面板自己的步骤历史（不是工程 undo）：删除/移动/清空/载入前都留了快照（反馈#362）
-		condition: () => MacroRecorder.panel_history.length > 0,
+		condition: () => macroFeatureEnabled() && MacroRecorder.panel_history.length > 0,
 		click() {
+			if (!macroFeatureEnabled()) return;
 			MacroRecorder.undoPanel();
 		},
 	});
@@ -1513,7 +1583,9 @@ BARS.defineActions(() => {
 		name: 'action.macro_clear',
 		icon: 'delete_sweep',
 		category: 'tools',
+		condition: () => macroFeatureEnabled(),
 		click() {
+			if (!macroFeatureEnabled()) return;
 			MacroRecorder.clear();
 		},
 	});

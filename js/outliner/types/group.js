@@ -736,9 +736,13 @@ new NodePreviewController(Group, {
 		this.dispatchEvent('update_transform', {group});
 	},
 	updateVisibility(group) {
+		// 社区版开关 community_group_hide_cascade（默认关）：关闭时不做「把 visibility 级联写进每个后代」，
+		// 改由组自身标志隐藏它的整棵子树（原版场景图语义）——否则关掉级联后点组的眼睛会毫无反应。
+		// 开启时（反馈#154 语义）骨骼恒可见，各子节点按自己被级联写入的标志决定显隐。
+		let cascade = !!Settings.get('community_group_hide_cascade');
 		// 骨骼节点必须保持可见：有骨骼绑定的格式中子网格挂载在骨骼下，
 		// 隐藏骨骼会在场景图层面把子组内容一并隐藏。
-		if (group.mesh) group.mesh.visible = true;
+		if (group.mesh) group.mesh.visible = cascade ? true : (group.visibility !== false);
 		// 逐后代重算预览可见性：级联隐藏把 visibility 标志写到了每个后代，
 		// 元素生效可见性只看自身标志（NodePreviewController.updateVisibility）。
 		// NOTE: forEachChild already visits every descendant exactly once.
@@ -747,7 +751,7 @@ new NodePreviewController(Group, {
 		// ancestor and grows exponentially on deep rigs (2^depth).
 		group.forEachChild(child => {
 			if (child instanceof Group) {
-				if (child.mesh) child.mesh.visible = true;
+				if (child.mesh) child.mesh.visible = cascade ? true : (child.visibility !== false);
 				this.dispatchEvent('update_visibility', {element: child});
 			} else if (child.preview_controller) {
 				child.preview_controller.updateVisibility(child);
@@ -1028,11 +1032,14 @@ BARS.defineActions(function() {
 			});
 		}
 	})
+	// 社区版功能「折叠/展开所有子分组」默认关闭（设置 → 社区版功能 → 折叠/展开所有子分组）：
+	// 关闭时大纲右键入口不出现，执行函数首行再挡一次防旁路。
 	new Action('collapse_group_children', {
 		icon: 'format_indent_decrease',
 		category: 'edit',
-		condition: () => !!Group.first_selected,
+		condition: () => !!Settings.get('community_group_fold_all') && !!Group.first_selected,
 		click(context) {
+			if (!Settings.get('community_group_fold_all')) return;
 			// 右键菜单里 Action 经 trigger(event) 触发时收到的是 DOM 事件而非组对象
 			//（反馈#25 复报：点击无效，TypeError forEachChild）；此时回退到当前选中组
 			if (!(context instanceof Group)) context = Group.first_selected;
@@ -1048,8 +1055,9 @@ BARS.defineActions(function() {
 	new Action('unfold_group_children', {
 		icon: 'format_indent_increase',
 		category: 'edit',
-		condition: () => !!Group.first_selected,
+		condition: () => !!Settings.get('community_group_fold_all') && !!Group.first_selected,
 		click(context) {
+			if (!Settings.get('community_group_fold_all')) return;
 			if (!(context instanceof Group)) context = Group.first_selected;
 			if (!context) return;
 			let groups = Group.multi_selected.includes(context) ? Group.multi_selected : [context];
@@ -1174,11 +1182,14 @@ BARS.defineActions(function() {
 	})
 	// 反馈#105：一键删除选中的空分组（没有任何子内容的组）
 	// 反馈#302：删除前弹面板列出将被删除的空分组，默认全选，可逐个取消
+	// 社区版功能「删除空分组」默认关闭（设置 → 社区版功能 → 删除空分组）：
+	// 关闭时大纲右键/工具栏入口不出现，执行函数首行再挡一次防旁路。
 	new Action('delete_empty_groups', {
 		icon: 'delete_sweep',
 		category: 'edit',
-		condition: {modes: ['edit', 'paint'], method: () => Group.all.some(g => g.selected && !g.children.length)},
+		condition: {modes: ['edit', 'paint'], method: () => !!Settings.get('community_delete_empty_groups') && Group.all.some(g => g.selected && !g.children.length)},
 		click() {
+			if (!Settings.get('community_delete_empty_groups')) return;
 			let doomed = collectDeletableGroups(Group.all.filter(g => g.selected));
 			if (!doomed.length) return;
 			showDeleteEmptyGroupsDialog(doomed);

@@ -6,6 +6,19 @@ import { Easings } from '../lib/easing';
 import { markerColors } from '../marker_colors';
 import { effectLookupRef } from './effect_path';
 
+/**
+ * 社区版开关 community_animator_keybindings（默认关闭）的键位读取口：
+ * 开启时返回用户自定义过的键位（Keybinds.extra），关闭时返回该条目的内置默认键位
+ * （default_keybind，与本功能加入前的硬编码行为一致）。
+ * 画布上的 8 处按键判定统一走这里，所以开关一关，用户改过的键位立即不生效、画布照常可用。
+ */
+function acKeybind(id) {
+	let item = Keybinds.extra[id];
+	if (!item) return null;
+	if (Settings.get('community_animator_keybindings')) return item.keybind;
+	return item.default_keybind ?? item.keybind;
+}
+
 export class AnimationControllerState {
 	constructor(controller, data = 0) {
 		this.controller = controller;
@@ -321,6 +334,10 @@ export class AnimationControllerState {
 					} else {
 						emitter.parent_mode = 'entity';
 					}
+					// 反馈#399：记下定位器名字。切标签页时 Animator.detachParticleEmitters() 会把
+					// local_space 从 locator.mesh 下摘掉并停掉 tick 定时器，回到工程时按这个名字
+					// 重新查找并挂回（见 Animator.restoreParticleEmitters()）。
+					emitter.particle_locator = particle.locator || '';
 					emitter.stopLoop().playLoop();
 				}
 			})
@@ -855,6 +872,9 @@ AnimationControllerState.prototype.menu = new Menu([
 		name: 'animation_controllers.state.add_transition',
 		icon: 'login',
 		searchable: true,
+		// 社区版开关 community_animator_canvas_tools（默认关闭）：关闭时状态节点右键
+		// 不出现「添加过渡」这一项（画布工具条同属该功能）。
+		condition: () => !!Settings.get('community_animator_canvas_tools'),
 		children(state) {
 			let list = [];
 			state.controller?.states.forEach(state2 => {
@@ -1555,6 +1575,11 @@ Interface.definePanels(() => {
 				selected_states: [],
 				marquee: null,
 				connections_epoch: 0,
+				// 社区版开关 community_animator_canvas_tools 的响应式镜像字段：
+				// Settings.get() 不是 Vue 响应式依赖，直接写进模板/computed 不会随开关重算，
+				// 故由 syncCommunityCanvasToolsSetting()（setup_settings.js 的
+				// refreshAnimationControllerCanvasTools）在创建与开关切换时写入。
+				community_canvas_tools_on: false,
 				pickwhip: {
 					start_x: 0,
 					start_y: 0,
@@ -1562,6 +1587,9 @@ Interface.definePanels(() => {
 					end_y: 0,
 				}
 			}},
+			created() {
+				this.syncCommunityCanvasToolsSetting();
+			},
 			mounted() {
 				// BarSelect value is not reactive; poll so the "playing" highlight follows the toolbar mode
 				this._preview_mode_interval = setInterval(() => {
@@ -1573,6 +1601,10 @@ Interface.definePanels(() => {
 				clearInterval(this._preview_mode_interval);
 			},
 			methods: {
+				// 社区版开关 → 响应式镜像字段（画布右上角工具条的 v-if）
+				syncCommunityCanvasToolsSetting() {
+					this.community_canvas_tools_on = !!Settings.get('community_animator_canvas_tools');
+				},
 				loadPreset(preset) {
 					Undo.initEdit({animation_controllers: [AnimationController.selected]})
 					this.controller.extend({
@@ -1747,6 +1779,8 @@ Interface.definePanels(() => {
 					state.addSound();
 				},
 				addState() {
+					// 画布工具条的「＋」按钮，同属 community_animator_canvas_tools
+					if (!Settings.get('community_animator_canvas_tools')) return;
 					BarItems.add_animation_controller_state.trigger();
 				},
 				getStateName(uuid) {
@@ -1757,7 +1791,8 @@ Interface.definePanels(() => {
 					if (!this.controller) return;
 					event.preventDefault();
 					// 反馈#108：使用 AC 面板专属的缩放快捷键
-					if (Keybinds.extra.ac_scroll_zoom.keybind.isTriggered(event)) {
+					// 社区版开关 community_animator_keybindings 关闭时 acKeybind() 返回内置默认键位
+					if (acKeybind('ac_scroll_zoom')?.isTriggered(event)) {
 						// Zoom around the cursor
 						let old_zoom = this.zoom;
 						let zoom = Math.clamp(old_zoom * (event.deltaY < 0 ? 1.1 : 0.9), 0.2, 2);
@@ -1773,12 +1808,13 @@ Interface.definePanels(() => {
 						// 反馈#149（二修）：平移的滚轮轴向由两个可自定义的动作决定——
 						// 「纵向平移画布」/「横向平移画布」，两者都能录入「组合键+滚轮」。
 						// 默认：滚轮=纵向、shift+滚轮=横向（与上游一致）；纵向优先匹配。
-						let vertical = Keybinds.extra.ac_pan_canvas_vertical.keybind;
-						let horizontal = Keybinds.extra.ac_pan_canvas_horizontal.keybind;
-						if (vertical.key == 1001 && vertical.isTriggered(event)) {
+						// 社区版开关 community_animator_keybindings 关闭时 acKeybind() 返回内置默认键位。
+						let vertical = acKeybind('ac_pan_canvas_vertical');
+						let horizontal = acKeybind('ac_pan_canvas_horizontal');
+						if (vertical && vertical.key == 1001 && vertical.isTriggered(event)) {
 							this.pan.x -= event.deltaX;
 							this.pan.y -= event.deltaY;
-						} else if (horizontal.key == 1001 && horizontal.isTriggered(event)) {
+						} else if (horizontal && horizontal.key == 1001 && horizontal.isTriggered(event)) {
 							this.pan.x -= event.deltaX + event.deltaY;
 						}
 					}
@@ -1813,6 +1849,9 @@ Interface.definePanels(() => {
 					})
 				},
 				zoomToFit() {
+					// 社区版开关 community_animator_canvas_tools：关闭时（默认）画布工具条不渲染，
+					// 这里再挡一次，防止脚本/键盘等旁路入口直接调用。
+					if (!Settings.get('community_animator_canvas_tools')) return;
 					if (!this.controller || !this.controller.states.length) return;
 					Vue.nextTick(() => {
 						let margin = 60;
@@ -1836,6 +1875,8 @@ Interface.definePanels(() => {
 					})
 				},
 				autoLayout() {
+					// 同上：开关关闭时自动布局不生效
+					if (!Settings.get('community_animator_canvas_tools')) return;
 					let controller = this.controller;
 					if (!controller || !controller.states.length) return;
 					let states = controller.states;
@@ -1915,8 +1956,8 @@ Interface.definePanels(() => {
 					if (event.target.closest('.controller_state') || event.target.closest('path') || event.target.closest('.ac_canvas_tools') || event.target.closest('#animation_controller_presets')) return;
 					if (!isTouchEvent(event)) {
 						// 反馈#93：框选与平移画布的按键可在 设置>键盘 中自定义（ac_box_select / ac_pan_canvas）
-						if (Keybinds.extra.ac_box_select.keybind.isTriggered(event)) return this.startMarquee(event);
-						if (!Keybinds.extra.ac_pan_canvas.keybind.isTriggered(event)) return;
+						if (acKeybind('ac_box_select')?.isTriggered(event)) return this.startMarquee(event);
+						if (!acKeybind('ac_pan_canvas')?.isTriggered(event)) return;
 					}
 					convertTouchEvent(event);
 					let scope = this;
@@ -1990,7 +2031,8 @@ Interface.definePanels(() => {
 				},
 				dragStateNode(state, event) {
 					// 反馈#93：节点拖动按键可在 设置>键盘 中自定义（ac_move_state）
-					if (!isTouchEvent(event) && !Keybinds.extra.ac_move_state.keybind.isTriggered(event)) return;
+					// 社区版开关 community_animator_keybindings 关闭时 acKeybind() 返回内置默认键位
+					if (!isTouchEvent(event) && !acKeybind('ac_move_state')?.isTriggered(event)) return;
 					convertTouchEvent(event);
 					if (event.type == 'mousedown') event.preventDefault();
 					event.stopPropagation();
@@ -2027,7 +2069,8 @@ Interface.definePanels(() => {
 				onStateClick(state, event) {
 					if (this.suppress_state_click) return;
 					// 反馈#93：多选修饰键可在 设置>键盘 中自定义（ac_move_state 的 multi_select 变体，默认 Ctrl）
-					if (Keybinds.extra.ac_move_state.keybind.additionalModifierTriggered(event, 'multi_select')) {
+					// 社区版开关 community_animator_keybindings 关闭时 acKeybind() 返回内置默认键位（默认仍是 Ctrl）
+					if (acKeybind('ac_move_state')?.additionalModifierTriggered(event, 'multi_select')) {
 						// Toggle in multi-selection
 						if (this.selected_states.includes(state.uuid)) {
 							this.selected_states.remove(state.uuid);
@@ -2115,7 +2158,8 @@ Interface.definePanels(() => {
 						{
 							name: 'animation_controllers.connection.reset_curvature',
 							icon: 'undo',
-							condition: () => state.transitions.find(t => t.uuid == connection.uuid)?.curvature,
+							// 社区版开关 community_animator_canvas_tools：关闭时该项不出现
+							condition: () => !!Settings.get('community_animator_canvas_tools') && !!state.transitions.find(t => t.uuid == connection.uuid)?.curvature,
 							click() {
 								Undo.initEdit({animation_controller_state: state});
 								// Property.copy replaces array items during initEdit; re-find by uuid
@@ -2140,7 +2184,8 @@ Interface.definePanels(() => {
 				},
 				dragConnectionCurve(connection, event) {
 					// 反馈#93：连线曲率拖拽按键可在 设置>键盘 中自定义（ac_adjust_curvature）
-					if (!isTouchEvent(event) && !Keybinds.extra.ac_adjust_curvature.keybind.isTriggered(event)) return;
+					// 社区版开关 community_animator_keybindings 关闭时 acKeybind() 返回内置默认键位
+					if (!isTouchEvent(event) && !acKeybind('ac_adjust_curvature')?.isTriggered(event)) return;
 					convertTouchEvent(event);
 					let scope = this;
 					let state = this.controller.states[connection.state_index];
@@ -2175,7 +2220,8 @@ Interface.definePanels(() => {
 				},
 				dragConnection(state, event) {
 					// 反馈#93：连线按键可在 设置>键盘 中自定义（ac_create_connection）
-					if (!isTouchEvent(event) && !Keybinds.extra.ac_create_connection.keybind.isTriggered(event)) return;
+					// 社区版开关 community_animator_keybindings 关闭时 acKeybind() 返回内置默认键位
+					if (!isTouchEvent(event) && !acKeybind('ac_create_connection')?.isTriggered(event)) return;
 					state.select();
 					convertTouchEvent(event);
 					event.preventDefault();
@@ -2617,7 +2663,7 @@ Interface.definePanels(() => {
 
 					</div>
 
-					<div v-if="controller" class="ac_canvas_tools">
+					<div v-if="controller && community_canvas_tools_on" class="ac_canvas_tools">
 						<div class="ac_tool_button" title="${tl('animation_controllers.zoom_fit')} (Home)" @click="zoomToFit()">
 							<i class="material-icons">zoom_out_map</i>
 						</div>
@@ -2697,8 +2743,12 @@ Object.defineProperty(AnimationItem, 'selected', {
 BARS.defineActions(function() {
 	// 反馈#93：AC 面板画布的鼠标操作接入 Keybind 体系，可在 设置>键盘 中自定义。默认键位与原有硬编码行为一致。
 	// 修饰键默认用具体 false 而非 null，否则该修饰键会被锁定为“忽略”，用户无法在键盘设置里录制带修饰键的组合。
+	// 社区版开关 community_animator_keybindings 默认关闭：关闭时这些条目不在 设置 → 键盘 里列出
+	// （condition 由 keybinding.ts 的列表过滤），画布交互经 acKeybind() 退回内置默认键位
+	//（相当于本功能加入前的硬编码行为，画布本身照常可用）。
 	new KeybindItem('ac_move_state', {
 		category: 'animation',
+		condition: () => Settings.get('community_animator_keybindings'),
 		keybind: new Keybind({key: 1}, {multi_select: 'ctrl'}),
 		variations: {
 			multi_select: {name: 'keybind.ac_move_state.multi_select'},
@@ -2706,23 +2756,28 @@ BARS.defineActions(function() {
 	})
 	new KeybindItem('ac_pan_canvas', {
 		category: 'animation',
+		condition: () => Settings.get('community_animator_keybindings'),
 		keybind: new Keybind({key: 1})
 	})
 	// 反馈#108：AC 画布视图缩放独立快捷键（此前硬编码复用 UV 编辑器的缩放键，无法单独自定义）
 	new KeybindItem('ac_scroll_zoom', {
 		category: 'animation',
+		condition: () => Settings.get('community_animator_keybindings'),
 		keybind: new Keybind({key: 1001, ctrl: true})
 	})
 	new KeybindItem('ac_box_select', {
 		category: 'animation',
+		condition: () => Settings.get('community_animator_keybindings'),
 		keybind: new Keybind({key: 1, shift: true})
 	})
 	new KeybindItem('ac_create_connection', {
 		category: 'animation',
+		condition: () => Settings.get('community_animator_keybindings'),
 		keybind: new Keybind({key: 1})
 	})
 	new KeybindItem('ac_adjust_curvature', {
 		category: 'animation',
+		condition: () => Settings.get('community_animator_keybindings'),
 		keybind: new Keybind({key: 1})
 	})
 	// 反馈#149（二修）：原「上/下/左/右」四个平移动作合并为纵向/横向两个，
@@ -2731,10 +2786,12 @@ BARS.defineActions(function() {
 	// 滚轮 = 纵向平移，shift+滚轮 = 横向平移；把 shift+滚轮录到「纵向平移」即可改成上下移动。
 	new KeybindItem('ac_pan_canvas_vertical', {
 		category: 'animation',
+		condition: () => Settings.get('community_animator_keybindings'),
 		keybind: new Keybind({key: 1001, ctrl: false, shift: false})
 	})
 	new KeybindItem('ac_pan_canvas_horizontal', {
 		category: 'animation',
+		condition: () => Settings.get('community_animator_keybindings'),
 		keybind: new Keybind({key: 1001, ctrl: false, shift: true})
 	})
 	new Action('add_animation_controller', {

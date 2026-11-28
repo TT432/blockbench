@@ -138,7 +138,9 @@ export const TextureGenerator = {
 					description: 'dialog.create_texture.keep_uv_size.desc',
 					type: 'checkbox',
 					value: remembered.keep_uv_size,
-					condition: (form) => (form.type == 'template' && form.rearrange_uv)
+					// 社区版开关 community_texture_generator_keep_uv（默认关闭）：关闭时该选项不出现，
+					// 行为点另有守卫（见 generateTemplate 的 uv_lock 分支）。
+					condition: (form) => (form.type == 'template' && form.rearrange_uv && Settings.get('community_texture_generator_keep_uv'))
 				},
 				box_uv: {
 					label: 'dialog.project.uv_mode.box_uv',
@@ -251,8 +253,14 @@ export const TextureGenerator = {
 		selectable_textures.forEach(texture => {
 			texture_options[texture.uuid] = texture.name;
 		});
-		StateMemory.init('texture_append_template_options', 'object', {});
-		let remembered = Object.assign({}, memory_defaults, StateMemory.texture_append_template_options || {});
+		// 社区版开关 community_texture_generator_remember_options（默认关闭）：关闭时不读上次的记忆，
+		// 每次打开都用 memory_defaults（原版行为）；确认时也不写回（见下 onConfirm）。
+		const remember_options = !!Settings.get('community_texture_generator_remember_options');
+		if (remember_options) StateMemory.init('texture_append_template_options', 'object', {});
+		let remembered = Object.assign({}, memory_defaults, (remember_options && StateMemory.texture_append_template_options) || {});
+		// 社区版开关 community_texture_generator_template_thumb（默认关闭）：关闭时不把目标贴图的
+		// 48×48 缩略图插进对话框（见下 onBuild / onFormChange）。
+		const show_texture_preview = !!Settings.get('community_texture_generator_template_thumb');
 		const preview_size = 48;
 		let preview_texture;
 		let preview_canvas = Interface.createElement('canvas', {
@@ -307,18 +315,22 @@ export const TextureGenerator = {
 				box_uv: 	{label: 'dialog.project.uv_mode.box_uv', type: 'checkbox', value: remembered.box_uv, condition: (form) => (!Project.box_uv && Cube.all.length)},
 				power: 		{label: 'dialog.create_texture.power', description: 'dialog.create_texture.power.desc', type: 'checkbox', value: remembered.power},
 				double_use: {label: 'dialog.create_texture.double_use', description: 'dialog.create_texture.double_use.desc', type: 'checkbox', value: remembered.double_use},
-				clear_unreferenced: {label: 'dialog.create_texture.clear_unreferenced', description: 'dialog.create_texture.clear_unreferenced.desc', type: 'checkbox', value: remembered.clear_unreferenced},
+				// 社区版开关 community_texture_generator_clear_unused（默认关闭）：关闭时该选项不出现，
+				// 行为点另有守卫（见 generateTemplate 里 append_occupancy_snapshot 的启用条件）。
+				clear_unreferenced: {label: 'dialog.create_texture.clear_unreferenced', description: 'dialog.create_texture.clear_unreferenced.desc', type: 'checkbox', value: remembered.clear_unreferenced, condition: () => !!Settings.get('community_texture_generator_clear_unused')},
 				combine_polys: {label: 'dialog.create_texture.combine_polys', description: 'dialog.create_texture.combine_polys.desc', type: 'checkbox', value: remembered.combine_polys, condition: (form) => (Mesh.selected.length)},
 				max_edge_angle: {label: 'dialog.create_texture.max_edge_angle', description: 'dialog.create_texture.max_edge_angle.desc', type: 'number', value: remembered.max_edge_angle, condition: (form) => Mesh.selected.length},
 				max_island_angle: {label: 'dialog.create_texture.max_island_angle', description: 'dialog.create_texture.max_island_angle.desc', type: 'number', value: remembered.max_island_angle, condition: (form) => Mesh.selected.length},
 				padding:	{label: 'dialog.create_texture.padding', description: 'dialog.create_texture.padding.desc', type: 'checkbox', value: remembered.padding},
 			},
 			onBuild(object) {
+				if (!show_texture_preview) return;
 				let texture_bar = object.querySelector('.form_bar_texture');
 				if (texture_bar) texture_bar.append(preview_canvas);
 				updateTexturePreview(texture.uuid);
 			},
 			onFormChange(result) {
+				if (!show_texture_preview) return;
 				updateTexturePreview(result.texture);
 			},
 			onClose() {
@@ -332,17 +344,21 @@ export const TextureGenerator = {
 				let target = Format.single_texture ? Texture.getDefault() : Texture.all.find(texture => texture.uuid == options.texture);
 				if (!target) return false;
 				dialog.hide()
-				// 只覆盖本次确认里实际出现的字段：条件隐藏的选项（无 cube / 无 mesh 时不显示）
-				// 不会把已记忆的值清成 false。
-				let next = Object.assign({}, StateMemory.texture_append_template_options || {});
-				for (let key of ['box_uv', 'power', 'double_use', 'clear_unreferenced', 'combine_polys', 'padding']) {
-					if (options[key] !== undefined) next[key] = !!options[key];
+				// 只覆盖本次确认里实际出现的字段：条件隐藏的选项（无 cube / 无 mesh 时不显示、
+				// 或社区版开关关闭时被隐藏）不会把已记忆的值清成 false。
+				// 社区版开关 community_texture_generator_remember_options（默认关闭）：关闭时不写回，
+				// 记忆值保持上一次开启期间留下的内容，下次开启后仍可用。
+				if (remember_options) {
+					let next = Object.assign({}, StateMemory.texture_append_template_options || {});
+					for (let key of ['box_uv', 'power', 'double_use', 'clear_unreferenced', 'combine_polys', 'padding']) {
+						if (options[key] !== undefined) next[key] = !!options[key];
+					}
+					for (let key of ['max_edge_angle', 'max_island_angle']) {
+						let value = parseFloat(options[key]);
+						if (!isNaN(value)) next[key] = Math.max(0, Math.min(90, value));
+					}
+					StateMemory.set('texture_append_template_options', next);
 				}
-				for (let key of ['max_edge_angle', 'max_island_angle']) {
-					let value = parseFloat(options[key]);
-					if (!isNaN(value)) next[key] = Math.max(0, Math.min(90, value));
-				}
-				StateMemory.set('texture_append_template_options', next);
 				options.rearrange_uv = true;
 				options.resolution = 16 * target.width / target.getUVWidth();
 				options.texture = target;
@@ -681,7 +697,12 @@ export const TextureGenerator = {
 				// 岛尺寸对齐到新贴图的像素网格（默认分支四舍五入 #75，uv_lock 分支向上覆盖原像素域）
 				// 反馈#155：保留当前 UV 大小——岛尺寸取该面现有 UV 矩形（对齐新贴图像素网格），
 				// 只重新排列位置，不按方块面尺寸重算 UV。逻辑与 uv_lock 分支一致。
-				if (cube.uv_lock || this.face.uv_lock || options.keep_uv_size) {
+				// 社区版开关 community_texture_generator_keep_uv（默认关闭）：关闭时即使对话框里残留
+				// options.keep_uv_size，也按原版重算 UV 大小（不保留当前 UV 大小）。
+				// 社区版开关 community_uv_lock_size（默认关闭）：关闭时元素/面上的 uv_lock 标记一律不生效，
+				// 即不保留 UV 大小范围（回到原版重算 UV 的行为）。
+				let uv_lock_enabled = !!Settings.get('community_uv_lock_size');
+				if ((uv_lock_enabled && (cube.uv_lock || this.face.uv_lock)) || (options.keep_uv_size && Settings.get('community_texture_generator_keep_uv'))) {
 					// 锁定（编号65）：不改变 UV 大小范围——岛尺寸由面 UV 实际覆盖的像素域决定，
 					// 保留分数 extent 与部分覆盖的边缘像素列，避免重建后贴图漂移（编号46）
 					let fx = (tex instanceof Texture && tex.getUVWidth()) ? tex.width / tex.getUVWidth() : 1;
@@ -797,7 +818,8 @@ export const TextureGenerator = {
 					
 					let template = new TextureGenerator.boxUVCubeTemplate(element, element.box_uv ? 0 : 1);
 					// 编号65：锁定的方块在新建/追加贴图时不改变 UV 位置（box UV 的范围由尺寸决定，位置即 uv_offset）
-					if (element.uv_lock) template.locked = true;
+					// 社区版开关 community_uv_lock_size 关闭时忽略该标记（模板照常重算 UV）
+					if (Settings.get('community_uv_lock_size') && element.uv_lock) template.locked = true;
 	
 					if (options.double_use && Texture.all.length) {
 						let double_key = [...element.uv_offset, ...element.size(undefined, 'box_uv'), ].join('_')
@@ -1244,7 +1266,9 @@ export const TextureGenerator = {
 			if (makeTexture instanceof Texture) {
 				extend_x = makeTexture.width / res_multiple;
 				extend_y = makeTexture.height / res_multiple;
-				if (options.clear_unreferenced) {
+				// 社区版开关 community_texture_generator_clear_unused（默认关闭）：关闭时不建占位快照，
+				// 旧贴图里未被引用的像素原样搬进新贴图（原版行为）。
+				if (options.clear_unreferenced && Settings.get('community_texture_generator_clear_unused')) {
 					// Snapshot the cells still referenced by faces, so pixels left behind by
 					// deleted elements can be cleared from the canvas before redrawing
 					append_occupancy_snapshot = {};

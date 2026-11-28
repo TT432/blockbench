@@ -107,6 +107,8 @@ new TransformerModule('animation', {
 		result.select();
 		transform_keyframes.push(result);
 		if (new_keyframe) transform_keyframes.push(new_keyframe)
+		// 反馈#397：gizmo 拖动一次手势内，表达式关键帧按「起始表达式 + 累计值」写回
+		Keyframe.beginOffsetDrag();
 	},
 	onMove(context) {
 		if (!transform_keyframes[0]) return;
@@ -233,11 +235,15 @@ new TransformerModule('animation', {
 
 	},
 	onEnd(context) {
+		// 反馈#397：手势结束，恢复逐次调用 offset() 的原有语义
+		Keyframe.endOffsetDrag();
 		if (transform_keyframes.length && context.keep_changes) {
 			Undo.finishEdit('Change keyframe', {keyframes: transform_keyframes});
 		}
 	},
 	onCancel(context) {
+		// 反馈#397：取消也要结束拖动会话，避免残留累计状态
+		Keyframe.endOffsetDrag();
 		Undo.cancelEdit(true);
 	}
 });

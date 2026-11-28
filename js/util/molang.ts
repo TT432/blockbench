@@ -189,11 +189,20 @@ export function getRegisteredCustomMolangs(): CustomMolangDefinition[] {
  * 当前生效的自定义 molang 定义：项目定义在前，插件注册的定义在后。
  * 同名（忽略大小写）时项目定义优先——注册时已拒绝与项目同名，
  * 但项目文件可能后于注册加载，故解析处按优先级去重。
+ *
+ * 社区版开关门控（两批定义各受自己的开关控制，默认均关闭）：
+ * - community_custom_molang 关闭时项目定义（Project.custom_molangs）不进入生效列表：
+ *   表达式展开按未定义处理（原文透传给 molang 解析器，不抛错）、自动补全 n./new. 不再提示、
+ *   Molang 手册的「项目自定义」分组为空，项目数据本身保留不动；
+ * - community_plugin_custom_molang 关闭时插件注册的定义同样不生效（注册入口也已静默拒绝）。
  */
 export function getCustomMolangDefinitions(): CustomMolangDefinition[] {
-	let project_defs = (typeof Project != 'undefined' && Project && Array.isArray(Project.custom_molangs) ? Project.custom_molangs : []) as CustomMolangDefinition[];
-	if (!registered_custom_molangs.length) return project_defs;
-	return project_defs.concat(registered_custom_molangs.filter(def => {
+	let project_defs = (typeof Settings != 'undefined' && !Settings.get('community_custom_molang')) ? [] : (
+		(typeof Project != 'undefined' && Project && Array.isArray(Project.custom_molangs) ? Project.custom_molangs : []) as CustomMolangDefinition[]
+	);
+	let plugin_defs = (typeof Settings != 'undefined' && !Settings.get('community_plugin_custom_molang')) ? [] : registered_custom_molangs;
+	if (!plugin_defs.length) return project_defs;
+	return project_defs.concat(plugin_defs.filter(def => {
 		if (!def || !def.name) return false;
 		return !project_defs.some(project_def => project_def && project_def.name && project_def.name.toLowerCase() == def.name.toLowerCase());
 	}));
@@ -232,6 +241,9 @@ export interface CustomMolangDefinitionOptions {
  * @param plugin_id 归属插件 id；缺省时取当前正在加载的插件
  */
 export function registerCustomMolang(definition: CustomMolangDefinitionOptions, plugin_id?: string): CustomMolangDefinition | null {
+	// 社区版开关 community_plugin_custom_molang：默认关闭。关闭时静默不生效——返回 null 且不告警，
+	// 不抛异常打断插件加载（插件侧的 onload 照常跑完，只是没有登记任何定义）。
+	if (typeof Settings != 'undefined' && !Settings.get('community_plugin_custom_molang')) return null;
 	let name = String((definition && definition.name) || '').trim().replace(/^(new|n)\./i, '');
 	if (!name || !/^\w+$/.test(name)) {
 		console.warn('[Custom Molang] Invalid definition name:', definition && definition.name);
@@ -356,6 +368,8 @@ function rewriteCustomMolangVariables(input: string): string {
  * 参数一律以括号包裹代入（保证 `n.test(v.a, v.b + 1)` → `(v.a) + (v.b + 1)` 无语义偏移）；
  * 方法体按定义原样拼接。嵌套/链式调用递归展开，深度上限防止循环定义死循环。
  * 未定义的调用保持原文（交给 molang 解析器按未知变量处理）。
+ * 社区版开关 community_custom_molang 关闭时 getCustomMolangDefinitions() 返回空表，这里等同无定义可展开：
+ * 调用文本原文返回，表达式按未定义处理而不是抛错；自定义变量表（另一项功能）的改写不受影响。
  *
  * 输出变量（def.outputs）：调用处把输出左值作为最后几个实参、以 `>` 前缀传入，
  * 例如定义 new.split(v, a, b) 带输出 a、b 时，调用写 `new.split(v.x, >v.a, >v.b)`。

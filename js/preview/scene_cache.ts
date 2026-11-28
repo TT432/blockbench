@@ -49,25 +49,34 @@ async function cacheResource(url: string, blob: Blob): Promise<void> {
 /**
  * Returns a process-lifetime object URL for a scene resource. Bytes are cached by
  * their complete source URL, so later launches and offline loads never need the CDN.
+ *
+ * 社区版开关 community_preview_scene_cache（默认关闭）：关闭时不读也不写 IndexedDB，
+ * 直接按上游方式 fetch（预览场景本身照常加载，只是每次启动重新下载）。
+ * 开关开着但缓存损坏/读写失败时同样退回 fetch，不阻塞预览。
  */
 export async function getPreviewSceneResource(url: string): Promise<string> {
 	const existing = resource_urls.get(url);
 	if (existing) return existing;
 
+	const cache_enabled = typeof Settings != 'undefined' && !!Settings.get('community_preview_scene_cache');
 	let blob: Blob | undefined;
-	try {
-		blob = await readCachedResource(url);
-	} catch (error) {
-		console.warn('Failed to read preview scene cache', error);
+	if (cache_enabled) {
+		try {
+			blob = await readCachedResource(url);
+		} catch (error) {
+			console.warn('Failed to read preview scene cache', error);
+		}
 	}
 	if (!blob) {
 		const response = await fetch(url);
 		if (!response.ok) throw new Error(`Failed to load preview scene resource: ${response.status} ${url}`);
 		blob = await response.blob();
-		try {
-			await cacheResource(url, blob);
-		} catch (error) {
-			console.warn('Failed to write preview scene cache', error);
+		if (cache_enabled) {
+			try {
+				await cacheResource(url, blob);
+			} catch (error) {
+				console.warn('Failed to write preview scene cache', error);
+			}
 		}
 	}
 	const object_url = URL.createObjectURL(blob);

@@ -481,6 +481,10 @@ export class ModelProject {
 		// Project.groups / Project.elements 的 getter；先清 Project 会让遍历退化为空数组，
 		// 动画姿态永远停留在该工程常驻的 group.mesh 上，切回工程时被合批重新烘焙成编辑姿势。
 		if (Modes.selected instanceof Mode) Modes.selected.unselect();
+		// 反馈#399：兜底把粒子 emitter 从本工程的定位器网格下摘掉。动画模式下上一行的
+		// Animator.leave() 已经摘过一次；这里覆盖「工程不在动画模式、但仍有 controller 粒子
+		// emitter 挂着」的情况，保证离开标签页后本工程节点树里不残留场景节点。
+		(Animator as any)?.detachParticleEmitters?.();
 		Blockbench.Format = 0;
 		Blockbench.Project = 0;
 		Settings.updateSettingsInProfiles();

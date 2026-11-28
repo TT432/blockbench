@@ -149,6 +149,9 @@ function molangVariableFromEvent(event: MouseEvent): string | null {
 
 /** 把变量名加入项目变量表（去重，忽略大小写），并刷新展开缓存与高亮 */
 export function addProjectCustomVariable(name: string) {
+	// 社区版开关 community_molang_variable_table（默认关闭）：关闭时变量表不存在，
+	// 任何旁路入口（右键菜单、快捷键、其它代码直接调用）都不应往工程里写条目。
+	if (!Settings.get('community_molang_variable_table')) return false;
 	if (!Project || !name) return false;
 	let list = Project.custom_molang_variables;
 	if (list.find(entry => (entry || '').toLowerCase() == name.toLowerCase())) {
@@ -167,8 +170,10 @@ export function addProjectCustomVariable(name: string) {
 /**
  * molang 编辑处右键菜单的「添加到项目变量」条目。
  * 右键落点不是可识别的项目变量时返回空数组（菜单保持原样）。
+ * 社区版开关 community_molang_variable_table 关闭时（默认）返回空数组：该菜单项不出现。
  */
 export function molangVariableMenuEntries(event: MouseEvent) {
+	if (!Settings.get('community_molang_variable_table')) return [];
 	let name = molangVariableFromEvent(event);
 	if (!name) return [];
 	return [{

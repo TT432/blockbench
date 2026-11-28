@@ -24,6 +24,37 @@ let current_version = null;
 let all_wins = [];
 let load_project_data;
 
+/**
+ * Automation / replay-verification mode (BB_AUTOMATION_NO_FOREGROUND).
+ *
+ * The host-side verification loop for this repo launches throwaway Blockbench
+ * instances and drives the live renderer over the DevTools protocol (bb_launch
+ * injects this flag into the isolated instances it starts). Such an instance
+ * must never appear on screen and must never steal the foreground from whoever
+ * is using the machine: `win.maximize()` resizes the window onto the user's
+ * display and `win.show()` both displays *and* focuses it.
+ *
+ * The flag therefore only changes how the window is presented. Everything the
+ * automation asserts against — layout, canvas size, resize events, rAF ticks,
+ * native CDP input — has to keep working exactly as in a visible window, so the
+ * renderer stays unthrottled (see the Chromium switches below and
+ * `webContents.setBackgroundThrottling(false)` in createWindow).
+ *
+ * This is a general contract for automation runs of the desktop app, not a
+ * workaround for one particular command. When the variable is absent the
+ * conditionals below evaluate exactly as they did before this branch existed,
+ * i.e. the human path is unchanged.
+ */
+const AUTOMATION_NO_FOREGROUND = (() => {
+	const raw = process.env.BB_AUTOMATION_NO_FOREGROUND;
+	if (!raw) return false;
+	return !['0', 'false', 'off'].includes(String(raw).trim().toLowerCase());
+})();
+// TODO(release): this change lives in the main process, so MAIN_VERSION in
+// electron/payload_updater.js must be bumped before the next release (a payload
+// update only replaces the renderer). Tracked by the orchestrator - deliberately
+// not changed here.
+
 (() => {
 	// Allow advanced users to specify a custom userData directory.
 	// Useful for portable installations, and for setting up development environments.
@@ -107,6 +138,56 @@ function clearNavigationHistory(win) {
 	}
 }
 
+/**
+ * Automation branch: present the window so that nothing becomes visible, focused or
+ * clickable, while the renderer keeps producing animation frames.
+ *
+ * A window that is created with `show: false` and never shown stays hidden for
+ * Chromium, and Chromium then stops driving animation frames for it. Measured on this
+ * checkout with the automation flag set (show() skipped, webPreferences
+ * backgroundThrottling:false, webContents.setBackgroundThrottling(false) and the
+ * anti-throttling command line switches all in place): ~2 requestAnimationFrame
+ * callbacks per second, i.e. the render loop the automation asserts against is frozen.
+ * Frames only resume once the window is mapped, so instead of `show()` (which focuses)
+ * this uses:
+ *
+ *   - showInactive(): maps the window *without* activating it, so the foreground
+ *     window of the user does not change. Mapping is what makes Chromium start
+ *     driving frames (measured: 2 rAF/s while unmapped, 241 rAF/s once mapped).
+ *   - setPosition(): moves the window completely outside every display, so nothing can
+ *     be seen even if the window manager ignored opacity, and the window can never
+ *     intercept the user's clicks. The page keeps its normal 1080x722 viewport, so
+ *     layout / canvas sizes are the same as in a regular unmaximized window.
+ *   - setOpacity(0): fully transparent as a second line of defence. Does not affect
+ *     frame delivery (measured with opacity 0 and the window off-screen: 241 rAF/s,
+ *     identical to a visible window).
+ *   - setSkipTaskbar(true): no taskbar or Alt-Tab entry, so it cannot be discovered.
+ *
+ * Net effect: nothing is visible, nothing is focused, nothing is intercepted, and the
+ * renderer keeps running at full speed.
+ */
+function presentAutomationWindow(win) {
+	if (!win || win.isDestroyed()) return;
+	try {
+		win.setSkipTaskbar(true);
+		win.showInactive();
+		const bounds = win.getBounds();
+		let target_x = -(bounds.width + 64);
+		let target_y = -(bounds.height + 64);
+		try {
+			// Stay outside every display, whatever the multi-monitor layout is.
+			screen.getAllDisplays().forEach(display => {
+				target_x = Math.min(target_x, display.bounds.x - bounds.width - 64);
+				target_y = Math.min(target_y, display.bounds.y - bounds.height - 64);
+			});
+		} catch (err) {}
+		win.setPosition(Math.round(target_x), Math.round(target_y));
+		win.setOpacity(0);
+	} catch (err) {
+		console.warn('[automation] Failed to present the hidden automation window:', err && err.message);
+	}
+}
+
 function createWindow(second_instance, options = {}) {
 	if (app.requestSingleInstanceLock && !app.requestSingleInstanceLock()) {
 		app.quit()
@@ -140,6 +221,33 @@ function createWindow(second_instance, options = {}) {
 	all_wins.push(win);
 
 	remote.enable(win.webContents)
+
+	if (AUTOMATION_NO_FOREGROUND) {
+		// Automation branch: the window never becomes visible or focused (it is shown
+		// off-screen and transparent, see presentAutomationWindow), so Chromium would
+		// treat it as backgrounded/occluded and throttle animation frames and timers.
+		// Every automation assertion is made against a live renderer (rAF counters,
+		// canvas sizes computed on resize, native input), so throttling is turned off
+		// here as well as via webPreferences.backgroundThrottling and the command line
+		// switches appended below. No effect outside automation mode.
+		try {
+			win.webContents.setBackgroundThrottling(false);
+		} catch (err) {
+			console.warn('[automation] Failed to disable background throttling:', err && err.message);
+		}
+		// animate() (js/preview/preview.ts) skips rendering while the window is unfocused
+		// unless the "background rendering" setting is on. An automation window is never
+		// focused, so a reused automation profile with that setting turned off would stop
+		// the render loop entirely - re-enable it in the automation branch only.
+		win.webContents.on('did-finish-load', () => {
+			if (!win || win.isDestroyed()) return;
+			win.webContents.executeJavaScript(
+				`if (typeof settings != 'undefined' && settings.background_rendering && settings.background_rendering.value !== true) { settings.background_rendering.set(true); } void 0;`
+			).catch(err => {
+				console.warn('[automation] Failed to enable background rendering:', err && err.message);
+			});
+		});
+	}
 
 	if (process.platform === 'darwin') {
 
@@ -212,7 +320,10 @@ function createWindow(second_instance, options = {}) {
 		win.setMenu(null);
 	}
 	
-	if (options.maximize !== false) win.maximize()
+	// Automation instances must not appear on screen or take the foreground (see
+	// AUTOMATION_NO_FOREGROUND); they keep the default 1080x720 window size instead of
+	// being maximized.
+	if (options.maximize !== false && !AUTOMATION_NO_FOREGROUND) win.maximize()
 
 	let url_path = url.format({
 		pathname: current_index_path,
@@ -221,7 +332,13 @@ function createWindow(second_instance, options = {}) {
 	});
 	win.loadURL(url_path).finally(() => {
 		clearNavigationHistory(win);
-		win.show();
+		if (AUTOMATION_NO_FOREGROUND) {
+			// Never show()/focus an automation window; present it invisibly instead (see
+			// presentAutomationWindow for why it cannot stay unshown).
+			presentAutomationWindow(win);
+		} else {
+			win.show();
+		}
 	});
 	win.on('closed', () => {
 		let index = all_wins.indexOf(win);
@@ -237,6 +354,24 @@ function createWindow(second_instance, options = {}) {
 app.commandLine.appendSwitch('ignore-gpu-blacklist')
 app.commandLine.appendSwitch('ignore-gpu-blocklist')
 app.commandLine.appendSwitch('enable-accelerated-video')
+
+if (AUTOMATION_NO_FOREGROUND) {
+	console.log('[automation] BB_AUTOMATION_NO_FOREGROUND detected: windows stay hidden/unfocused, renderer kept unthrottled');
+	// Automation instances keep a permanently hidden window: without these switches
+	// Chromium throttles rAF/timers for backgrounded and occluded windows, which would
+	// freeze the renderer that the automation asserts against. appendSwitch must happen
+	// before 'ready'. hasSwitch() keeps this idempotent - launchers may already pass
+	// these switches themselves, and a duplicate append is avoided instead of relied on.
+	// Chrome flag names differ from the Electron-level ones: the timer flag is
+	// disable-background-timer-throttling (not ...throttling alone).
+	[
+		'disable-background-timer-throttling',
+		'disable-renderer-backgrounding',
+		'disable-backgrounding-occluded-windows',
+	].forEach(switch_name => {
+		if (!app.commandLine.hasSwitch(switch_name)) app.commandLine.appendSwitch(switch_name);
+	});
+}
 
 app.on('second-instance', function (event, argv, cwd) {
 	process.argv = argv;

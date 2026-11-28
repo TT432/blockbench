@@ -7,7 +7,7 @@
 import { MOLANG_QUERY_DOCS, MOLANG_MATH_DOCS, MOLANG_EXTRA_DOCS } from "./molang_manual_data";
 import { getCustomMolangDefinitions, CustomMolangDefinition } from "../util/molang";
 import { Interface } from "../interface/interface";
-import { ScrollMemory } from "../interface/scroll_memory";
+import { ScrollMemory, scrollMemoryEnabled } from "../interface/scroll_memory";
 
 type ManualSource = 'official' | 'project' | 'plugin';
 
@@ -329,15 +329,20 @@ BARS.defineActions(() => {
 	new Action('open_molang_manual', {
 		icon: 'menu_book',
 		category: 'animation',
-		condition: {modes: ['animate']},
+		// 社区版开关 community_molang_manual：默认关闭，关闭时高级 molang 面板工具栏按钮不出现
+		condition: {modes: ['animate'], method: () => !!Settings.get('community_molang_manual')},
 		click() {
+			if (!Settings.get('community_molang_manual')) return;
 			openMolangManual();
 		}
 	})
 	new Action('molang_manual', {
 		icon: 'menu_book',
 		category: 'blockbench',
+		// 社区版开关 community_molang_manual：关闭时菜单栏 帮助 → Molang 手册 的条目也不出现
+		condition: () => !!Settings.get('community_molang_manual'),
 		click() {
+			if (!Settings.get('community_molang_manual')) return;
 			openMolangManual();
 		}
 	});
@@ -350,6 +355,9 @@ BARS.defineActions(() => {
 let last_selection = '';
 
 function openMolangManual() {
+	// 社区版开关 community_molang_manual：默认关闭，关闭时手册对话框不创建
+	// （手册本身是一个 Dialog 面板，入口全被关掉后这里就是唯一旁路的收口点）
+	if (!Settings.get('community_molang_manual')) return;
 	ensureManualCSS();
 	let entries = buildManualEntries();
 	// 上次的条目可能来自已卸载的插件/已删除的项目定义，失效时回到总览
@@ -363,7 +371,8 @@ function openMolangManual() {
 					data() {
 						return {
 							query: '',
-							selection: last_selection,
+							// 社区版开关 community_scroll_memory 关闭时不恢复上次点开的条目（回到总览）
+							selection: scrollMemoryEnabled() ? last_selection : '',
 							entries,
 						}
 					},
@@ -424,7 +433,8 @@ function openMolangManual() {
 						select(entry: MolangManualEntry) {
 							if (this.selection == entry.key) return;
 							this.scroll_memory.save();
-							last_selection = entry.key;
+							// 社区版开关 community_scroll_memory 关闭时不记「上次的条目」
+							if (scrollMemoryEnabled()) last_selection = entry.key;
 							this.selection = entry.key;
 							this.$nextTick(() => this.scroll_memory.restore());
 						},

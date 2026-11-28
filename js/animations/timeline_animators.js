@@ -696,7 +696,10 @@ export class BoneAnimator extends GeneralAnimator {
 			id: 'collapse_other_animators',
 			name: 'menu.animator.collapse_others',
 			icon: 'unfold_less',
+			// 社区版开关 community_animator_solo_others：默认关闭，关闭时右键菜单里不出现该项
+			condition: () => !!Settings.get('community_animator_solo_others'),
 			click(animator) {
+				if (!Settings.get('community_animator_solo_others')) return;
 				Timeline.animators.forEach(other => {
 					if (other !== animator) other.expanded = false;
 				});

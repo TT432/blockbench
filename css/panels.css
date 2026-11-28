@@ -1465,6 +1465,10 @@
 		display: flex;
 		flex-direction: column;
 		max-height: 250px;
+		/* 反馈#394：单个数据点也必须能压缩并在自身范围内滚动，长表达式不能撑破
+		   max-height 后盖住相邻面板 */
+		min-height: 0;
+		overflow-y: auto;
 	}
 	#panel_keyframe .bar.flex {
 		height: auto;
@@ -1490,9 +1494,39 @@
 		flex-shrink: 1;
 	}
 	#panel_keyframe .list {
+		/* 反馈#394：单数据点时模板曾内联 overflow:visible，把整条裁剪链废掉，
+		   长内容直接画到下方面板上。这里统一成滚动区，单/多数据点行为一致。 */
+		min-height: 0;
 		max-height: 260px;
 		overflow-y: auto;
 		background-color: transparent;
+	}
+	/* 反馈#394：关键帧面板内容（长 molang 表达式）只在自身区域内滚动。
+	   容器高度默认仍由内容决定（min-height 保持 auto → 短内容的高度与观感不变），
+	   这里只补齐 .panel → .panel_vue_wrapper 之间的 min-height:0。一旦容器高度
+	   被外部固定住（拖动分隔条 → .fixed_height、浮动窗口、顶/底槽位），这一层
+	   就变成滚动区并裁剪，内容只能在面板盒子内滚动，绝不再画到相邻面板上。 */
+	.panel_container[panel_id="keyframe"] > .panel {
+		min-height: 0;
+	}
+	.panel_container[panel_id="keyframe"] > .panel > .panel_vue_wrapper {
+		min-height: 0;
+	}
+	.panel_container[panel_id="keyframe"].fixed_height > .panel,
+	.panel_container[panel_id="keyframe"].floating > .panel,
+	#top_slot > .panel_container[panel_id="keyframe"] > .panel,
+	#bottom_slot > .panel_container[panel_id="keyframe"] > .panel {
+		flex: 1 1 auto;
+		min-height: 0;
+		overflow: hidden;
+	}
+	.panel_container[panel_id="keyframe"].fixed_height > .panel > .panel_vue_wrapper,
+	.panel_container[panel_id="keyframe"].floating > .panel > .panel_vue_wrapper,
+	#top_slot > .panel_container[panel_id="keyframe"] > .panel > .panel_vue_wrapper,
+	#bottom_slot > .panel_container[panel_id="keyframe"] > .panel > .panel_vue_wrapper {
+		flex: 1 1 auto;
+		min-height: 0;
+		overflow-y: auto;
 	}
 	#keyframe_bar_effect .tool {
 		padding-top: 3px;

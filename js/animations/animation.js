@@ -875,8 +875,11 @@ export const BBAnimation = Animation;
 		{
 			name: 'menu.animation.merge_into_above',
 			icon: 'merge_type',
-			condition: (animation) => Modes.animate && !!getAnimationAbove(animation),
+			// 社区版开关 community_merge_into_animation_above（默认关闭）：关闭时该右键项不出现。
+			// 「合并动画…」对话框（Action merge_animation）是上游功能，不受本开关影响。
+			condition: (animation) => Modes.animate && !!Settings.get('community_merge_into_animation_above') && !!getAnimationAbove(animation),
 			click(animation) {
+				if (!Settings.get('community_merge_into_animation_above')) return;
 				let target = getAnimationAbove(animation);
 				if (target) mergeAnimations(animation, target);
 			}
@@ -1524,8 +1527,11 @@ BARS.defineActions(function() {
 			// 反馈#185：记住上一次确认的速度与「调整吸附」。
 			// 上次是倍速时，打开即按该倍速生效（与拖动滑条等效；取消由 Undo.cancelEdit 回滚），
 			// 否则滑条显示 2× 而动画没被缩放，确认后与界面不符。
+			// 社区版开关 community_animation_speed_dialog_memory：默认关闭，关闭时不读上次的记忆
+			// （每次打开都是 1× 与默认吸附），对话框行为本身不受影响。
 			StateMemory.init('change_animation_speed_options', 'object', {speed: 1, adjust_snapping: true});
-			let remembered = StateMemory.change_animation_speed_options || {};
+			let remember_options = !!Settings.get('community_animation_speed_dialog_memory');
+			let remembered = remember_options ? (StateMemory.change_animation_speed_options || {}) : {};
 			let initial_speed = Math.clamp(remembered.speed ?? 1, 0.1, 4);
 			let initial_adjust_snapping = remembered.adjust_snapping !== false;
 			let initial_display_snapping = initial_adjust_snapping
@@ -1568,10 +1574,13 @@ BARS.defineActions(function() {
 					Animator.preview();
 				},
 				onConfirm(result) {
-					StateMemory.set('change_animation_speed_options', {
-						speed: limitNumber(parseFloat(result.speed) || 1, 0.1, 4),
-						adjust_snapping: result.adjust_snapping !== false,
-					});
+					// 社区版开关 community_animation_speed_dialog_memory：关闭时不写回记忆
+					if (Settings.get('community_animation_speed_dialog_memory')) {
+						StateMemory.set('change_animation_speed_options', {
+							speed: limitNumber(parseFloat(result.speed) || 1, 0.1, 4),
+							adjust_snapping: result.adjust_snapping !== false,
+						});
+					}
 					Undo.finishEdit('Change animation speed');
 				},
 				onCancel() {
@@ -1887,8 +1896,10 @@ BARS.defineActions(function() {
 	new Action('delete_unused_animators', {
 		icon: 'delete',
 		category: 'animation',
-		condition: {modes: ['animate'], method: () => Animation.selected},
+		// 社区版开关 community_delete_unused_animators：默认关闭，关闭时菜单栏与时间轴工具栏入口都不出现
+		condition: {modes: ['animate'], method: () => !!Settings.get('community_delete_unused_animators') && Animation.selected},
 		click: function() {
+			if (!Settings.get('community_delete_unused_animators')) return;
 			let animation = Animation.selected;
 			let unused_animators = [];
 			for (let id in animation.animators) {

@@ -243,8 +243,10 @@ export class Collection {
 	}
 	/**
 	 * #86：一键独显——只显示集合成员；已独显时再次调用恢复全部显示
+	 * 社区版开关 community_collection_solo（默认关）：关闭时本功能整体停用（集合行的独显按钮也不渲染）。
 	 */
 	isolateVisibility(): void {
+		if (!Settings.get('community_collection_solo')) return;
 		let members = new Set(this.getAllChildren());
 		let include_locked = !settings.community_lock_blocks_visibility.value;
 		let groups = Group.all.filter(node => typeof node.visibility == 'boolean' && (include_locked || !node.isEffectivelyLocked()));
@@ -261,6 +263,13 @@ export class Collection {
 	 * Opens the context menu
 	 */
 	showContextMenu(event) {
+		// 社区版开关 community_collection_keep_selection（默认关）：关闭时保持上游语义——
+		// 右键会把集合内容选进大纲（clickSelect）。开启时只把集合行本身标记为选中。
+		if (!Settings.get('community_collection_keep_selection')) {
+			if (!this.selected) this.clickSelect(event);
+			Collection.menu.open(event, this);
+			return this;
+		}
 		// 反馈#159：右键只把集合行本身标记为选中，不再把它内部的组/元素选进大纲，
 		// 避免用户已选中的分组被集合成员顶掉（需要额外重选一次）。
 		if (!this.selected) {
@@ -680,11 +689,14 @@ BARS.defineActions(() => {
 		}
 	})
 	// #86：集合信息导出为独立 JSON 文件（bbmodel 工程本身已内嵌集合，此文件用于 json 模型等不落集合的格式）
+	// 社区版开关 community_collection_io（默认关）：关闭时这两个 Action 的 condition 即为假（集合右键菜单项隐藏），
+	// 执行函数首行再挡一次，防止其它途径（快捷键/插件）直接调用。
 	new Action('export_collections', {
 		icon: 'file_export',
 		category: 'select',
-		condition: {modes: ['edit', 'paint', 'animate'], method: () => Collection.all.length > 0},
+		condition: {modes: ['edit', 'paint', 'animate'], method: () => !!Settings.get('community_collection_io') && Collection.all.length > 0},
 		click() {
+			if (!Settings.get('community_collection_io')) return;
 			Blockbench.export({
 				resource_id: 'collection_data',
 				type: 'Collection Data',
@@ -697,8 +709,9 @@ BARS.defineActions(() => {
 	new Action('import_collections', {
 		icon: 'file_import',
 		category: 'select',
-		condition: {modes: ['edit', 'paint', 'animate']},
+		condition: {modes: ['edit', 'paint', 'animate'], method: () => !!Settings.get('community_collection_io')},
 		click() {
+			if (!Settings.get('community_collection_io')) return;
 			Blockbench.import({
 				resource_id: 'collection_data',
 				type: 'Collection Data',
@@ -921,6 +934,11 @@ Interface.definePanels(function() {
 					if (!collection.scope) return '';
 					return ScopeColors[(collection.scope-1) % ScopeColors.length];
 				},
+				// 社区版开关 community_collection_solo（默认关）的模板判定：关闭时集合行不渲染独显按钮。
+				// 切开关时由设置项的 onChange 触发本面板 $forceUpdate（见 setup_settings.js refreshCollectionsPanel）。
+				collectionSoloEnabled() {
+					return !!Settings.get('community_collection_solo');
+				},
 			},
 			template: `
 				<ul
@@ -966,7 +984,7 @@ Interface.definePanels(function() {
 							<i v-if="collection.saved" class="material-icons">check_circle</i>
 							<i v-else class="material-icons">save</i>
 						</div>
-						<div class="in_list_button" @click.stop="collection.isolateVisibility()" @dblclick.stop title="${tl('action.isolate_collection')}">
+						<div class="in_list_button" v-if="collectionSoloEnabled()" @click.stop="collection.isolateVisibility()" @dblclick.stop title="${tl('action.isolate_collection')}">
 							<i class="fa fa-glasses icon" :class="{toggle_disabled: !collection.isIsolated()}"></i>
 						</div>
 						<div class="in_list_button" @click.stop="collection.toggleVisibility($event)" @dblclick.stop>

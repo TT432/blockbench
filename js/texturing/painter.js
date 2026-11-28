@@ -91,6 +91,13 @@ function cubeFaceLocalToUV(face, vector) {
 
 export const Painter = {
 	currentPixel: [-1, -1],
+	/**
+	 * 反馈#396：上一次落笔的去重键（贴图 + 目标元素 + 目标面 + 像素坐标）。
+	 * 见 `useBrushlike` 开头——只比坐标会把「同一像素上的镜像目标」整体短路。
+	 */
+	currentPixelKey: null,
+	/** 反馈#395：本次笔画在 startPaintTool 里开启的 Undo 编辑快照，收笔时按它对称 finish/cancel */
+	stroke_undo_save: null,
 	brushChanges: false,
 	current: {/*texture, image*/},
 	selection: {},
@@ -345,7 +352,8 @@ export const Painter = {
 		} else {
 			undo_aspects.textures = [texture];
 		}
-		Undo.initEdit(undo_aspects);
+		// 反馈#395：记下本次笔画开启的 undo 编辑，收笔时按同一个对象对称关闭/取消
+		Painter.stroke_undo_save = Undo.initEdit(undo_aspects);
 		Painter.current.start_event = event;
 		Painter.current.use_screen_projection = !!data && Toolbox.selected.brush?.screen_space && BarItems.screen_space_brush_projection.value;
 		Painter.brushChanges = false;
@@ -463,7 +471,16 @@ export const Painter = {
 			})
 			Undo.finishEdit('Paint texture');
 			Painter.brushChanges = false;
+		} else if (Painter.stroke_undo_save && Undo.current_save === Painter.stroke_undo_save) {
+			/**
+			 * 反馈#395：undo 编辑的开合必须对称。initEdit 在 startPaintTool 里是无条件执行的，
+			 * 而收笔只在 Painter.brushChanges 为真时才 finish；早退路径（brush_lock_mode 把落点
+			 * 全部过滤掉、笔画一个像素都没落下）会留下永不闭合的 Undo.current_save，下一次
+			 * initEdit 直接覆盖它，这一段的改动就永远进不了 undo 历史。这里成对取消。
+			 */
+			Undo.cancelEdit();
 		}
+		delete Painter.stroke_undo_save;
 		if (Toolbox.selected.id == 'gradient_tool' || Toolbox.selected.id == 'draw_shape_tool') {
 			Blockbench.setStatusBarText();
 		}
@@ -483,6 +500,7 @@ export const Painter = {
 		delete Painter.current.render_target_snapshot;
 
 		Painter.currentPixel = [-1, -1];
+		Painter.currentPixelKey = null;
 	},
 	// Tools
 	setupRectFromFace(uvTag, texture) {
@@ -550,11 +568,21 @@ export const Painter = {
 	},
 	useBrushlike(texture, x, y, event, uvTag, no_update, is_opposite) {
 		let use_screen_projection = Painter.current.use_screen_projection;
-		if (Painter.currentPixel[0] === x && Painter.currentPixel[1] === y && !use_screen_projection) return;
+		/**
+		 * 反馈#396：去重键必须带上「贴图 + 目标元素 + 目标面」，不能只比 (x, y)。
+		 *
+		 * 镜像目标是在源像素**已经写入** `currentPixel` 之后才递归进来的（见下方 mirror_painting 分支），
+		 * 只要镜像落点落在同一张画布的同一像素上——重叠/共面方块共用同一块 UV 区域、镜像块 UV 反向书写
+		 * 时都很常见——旧判据会在这里直接 return，整条镜像路径被吞掉，用户看到的就是「镜像那一笔画不上去」。
+		 * 带上元素/面之后，只有「同一个面的同一像素重复投递」（例如 pointermove 与 click 双投递）才会去重。
+		 */
+		let pixel_key = [texture.uuid, Painter.current.element?.uuid || '', Painter.current.face || '', x, y].join('|');
+		if (Painter.currentPixelKey === pixel_key && !use_screen_projection) return;
 		if (BarItems.brush_lock_mode.value == 'selected_faces' && Painter.current.element) {
 			let selected_faces = UVEditor.getSelectedFaces(Painter.current.element);
 			if (selected_faces && !selected_faces.includes(Painter.current.face)) return;
 		}
+		Painter.currentPixelKey = pixel_key;
 		Painter.currentPixel = [x, y];
 		Painter.brushChanges = true;
 		if (!is_opposite) {
@@ -788,7 +816,9 @@ export const Painter = {
 	 * 反馈#321：绘画模式下 Ctrl + 滚轮直接调笔刷直径（笔刷 / 橡皮擦等带 brush.size 的工具）。
 	 * 只认物理 Ctrl（Pressing.ctrl）：触控板双指捏合会合成 ctrlKey 但没有按键，仍交还缩放。
 	 * 只影响笔刷直径视图（tool_settings.brush_size），不写工程数据，因此不进 Undo。
-	 * 反馈#324：设置里可整项关掉（默认开启）；关掉后 Ctrl + 滚轮回到原来的缩放行为。
+	 * 反馈#324：设置里可整项关掉；关掉后 Ctrl + 滚轮回到原来的缩放行为。
+	 * 注意：本项默认值已翻转为 'none'（不做任何笔刷直径调整，用户要求全部默认关），
+	 * 两处判定都是「只认精确匹配」，'none' 与任何未知值都走原版路径，不抛错。
 	 * UV 编辑器不再走这里——那边 Ctrl + 滚轮保持缩放贴图预览（反馈#324 第 1 点）。
 	 */
 	handleBrushSizeWheel(event) {
@@ -819,6 +849,10 @@ export const Painter = {
 	 * 视图点击的选中语义（Ctrl 加/减选、Shift 选组）挂在 preview.ts 上，那里需要据此判断。
 	 */
 	isBlockSelectMode() {
+		// 社区版开关 community_selection_tool_block_mode（默认关闭）：关闭时一律视为未启用该子模式，
+		// 即使工具对象的 mode 残留着 'block'（开关被关掉时 setup_settings 会把 mode 退回 rectangle，
+		// 这里是第二道防线，覆盖直接改 mode 的旁路）。
+		if (!Settings.get('community_selection_tool_block_mode')) return false;
 		return !!(Modes.paint && Toolbox.selected?.id == 'selection_tool' && BarItems.selection_tool?.mode == 'block');
 	},
 	/**
@@ -827,6 +861,9 @@ export const Painter = {
 	 * 纹理选区，避免两套选择逻辑互相覆盖。
 	 */
 	selectBlockFaces() {
+		// 社区版开关 community_selection_tool_block_mode（默认关闭）：关闭时按选中块重建纹理选区的
+		// 行为整体不生效（update_selection 等路径调到这里也直接返回，不动现有选区）。
+		if (!Settings.get('community_selection_tool_block_mode')) return false;
 		let texture = UVEditor.texture || Texture.selected;
 		if (!texture) return false;
 		let width = texture.width, height = texture.height;
@@ -897,6 +934,9 @@ export const Painter = {
 		let fill_mode = BarItems.fill_mode.get()
 		// 反馈#101：向后兼容——旧设置里的 'selected_elements' 已并入「元素」模式
 		if (settings.community_paint_fill_multi_select.value && fill_mode === 'selected_elements') fill_mode = 'element';
+		// 社区版开关 community_paint_fill_replace_same（默认关闭）：关闭时「同色替换」选项不出现，
+		// 下拉里残留的 same_color 归一为上游的 'color'（整块画布同色替换，不再按元素 UV 覆盖区域裁剪）。
+		if (fill_mode === 'same_color' && !Settings.get('community_paint_fill_replace_same')) fill_mode = 'color';
 		let blend_mode = BarItems.blend_mode.value;
 		let {element, offset} = Painter.current;
 		let {rect, uvFactorX, uvFactorY, w, h} = area;
@@ -1433,6 +1473,26 @@ export const Painter = {
 					face: match_fkey
 				}
 			}
+			/**
+			 * 反馈#396：全局对称在「重叠/共面方块」结构下会一个落点都解析不出来。
+			 *
+			 * `getMirrorElement` 只做 ε 精度的**几何配对**：它要求存在一个与源块逐轴镜像一致的块
+			 * （`Cube.all` 里逐项比对 from/to/size/inflate/rotation），一旦源块的镜像位置被**另一个
+			 * 不同的块**占住（薄片压在基块面上、两块互相重叠、镜像块被整体挪过一点），配对必然失败、
+			 * 返回 false，落点随后被 `targets.filter(target => !!target)` 静默丢掉——用户看到的是
+			 * 「勾了全局对称，这一笔镜像完全不落笔」。
+			 *
+			 * 兜底改用几何反射：源点沿镜面翻到世界空间，落在哪个块、哪个面就画在哪里
+			 * （直接复用物理镜像 `getPhysicalMirrorTarget`，多候选重合时按 #392 的角点镜像距离
+			 * 打分挑最贴近的那块）。仅在**全局对称**（local === false）且配对解析失败时启用，
+			 * 配对成功的正常结构仍走原路径，行为与像素结果都不变。
+			 */
+			if (!mirror_element && local === false) {
+				// 面距容差放宽到 0.25 个模型单位（≈ 1/64 格）：重叠/共面结构里薄片、贴片常浮在
+				// 基块面外 0.05~0.2，用物理镜像的严格共面口径（0.03）会再次判为「不共面」而落空。
+				// 超过这个量级的偏移视为「镜像点悬在另一个面之外」，仍然不落笔，避免画到无关的面上。
+				return Painter.getPhysicalMirrorTarget(texture, x, y, symmetry_axes, {plane_tolerance: 0.25});
+			}
 		}
 		
 		let targets = [];
@@ -1458,14 +1518,18 @@ export const Painter = {
 			} else if (mirror_vectors[0].equals([1, 0, 1])) {
 				mirror_vectors = [[1,0,0], [0,0,1], [1,0,1]];
 			}
-			if (Painter.mirror_painting_options.physical) {
+			// 社区版开关 community_mirror_paint_physical（默认关闭）：关闭时即使工具选项里残留勾选，
+			// 也按「未启用物理镜像」处理，落回下面的轴镜像路径。
+			if (Painter.mirror_painting_options.physical && Settings.get('community_mirror_paint_physical')) {
 				mirror_vectors.forEach((mirror_vector) => {
 					targets.push(Painter.getPhysicalMirrorTarget(texture, x, y, mirror_vector));
 				})
 			} else {
 				// 反馈#387：轴面对称——镜面取翻转轴面的位置。勾选它时不再叠加全局对称（同一个镜面）；
 				// 物理镜像分支在上面已经整体接手，这里再判一次 physical 作兜底，避免两条路径对同一笔重复落点。
-				let use_plane = !!Painter.mirror_painting_options.plane && !Painter.mirror_painting_options.physical;
+				// 社区版开关 community_mirror_paint_axis_plane（默认关闭）：关闭时轴面偏移不参与镜面位置，
+				// 退回模型中线（即全局/局部对称的原版语义）。
+				let use_plane = !!Painter.mirror_painting_options.plane && !Painter.mirror_painting_options.physical && !!Settings.get('community_mirror_paint_axis_plane');
 				mirror_vectors.forEach((mirror_vector, i) => {
 					if (use_plane) {
 						targets.push(Painter.getPlaneMirrorTarget(texture, x, y, mirror_vector));
@@ -2070,7 +2134,9 @@ export const Painter = {
 	 */
 	mirrorCenters(symmetry_axes) {
 		let base = Format.centered_grid ? 0 : 8;
-		let use_plane = !!Painter.mirror_painting_options.plane && !Painter.mirror_painting_options.physical;
+		// 社区版开关 community_mirror_paint_axis_plane（默认关闭）：关闭时镜面一律取模型中线，
+		// 轴面偏移（FlipPlane.offset）不参与——即使工具选项里残留勾选也不生效。
+		let use_plane = !!Painter.mirror_painting_options.plane && !Painter.mirror_painting_options.physical && !!Settings.get('community_mirror_paint_axis_plane');
 		let rotated = false;
 		let centers = [0, 1, 2].map(axis => {
 			if (!use_plane || !symmetry_axes[axis]) return base;
@@ -2149,7 +2215,12 @@ export const Painter = {
 			return element;
 		}
 	},
-	getPhysicalMirrorTarget(texture, x, y, mirror_vector) {
+	/**
+	 * @param {object} [options]
+	 * @param {number} [options.plane_tolerance] 面距容差（模型单位）。缺省 0.03 = 只认严格共面；
+	 *   反馈#396 的全局对称兜底会放宽它（重叠/共面结构里薄片常浮在基块面外 0.1~0.2）。
+	 */
+	getPhysicalMirrorTarget(texture, x, y, mirror_vector, options) {
 		// 物理镜像：按世界空间位置/法线寻找对称面，任意旋转（含 45° 倍数与多轴旋转）后物理对称的面都能互绘
 		let source_element = Painter.current.element;
 		let source_fkey = Painter.current.face;
@@ -2186,7 +2257,9 @@ export const Painter = {
 		});
 
 		let en = 0.02;	// 法线容差
-		let ep = 0.03;	// 面距离/往返映射容差（模型单位）
+		// 反馈#396：面距/往返映射容差（模型单位）。放宽值只在全局对称的几何兜底里传入，
+		// 物理镜像（physical / 轴面对称）仍用缺省的严格共面口径，行为不变。
+		let ep = options?.plane_tolerance ?? 0.03;
 		let ep_lerp = 0.03;	// 面内归一化坐标容差
 		let quaternion = new THREE.Quaternion();
 		let candidates = [];
@@ -2401,6 +2474,9 @@ export const Painter = {
 	 * 物理镜像开关打开时本函数不会被调用（上面整个分支由 physical 接手），不会双重落点。
 	 */
 	getPlaneMirrorTarget(texture, x, y, mirror_vector) {
+		// 社区版开关 community_mirror_paint_axis_plane（默认关闭）：关闭时该落点路径整体不生效，
+		// 即使被其它入口直接调用也不落笔（镜面退回模型中线的语义由调用方决定）。
+		if (!Settings.get('community_mirror_paint_axis_plane')) return;
 		let target = Painter.getPhysicalMirrorTarget(texture, x, y, mirror_vector);
 		// 反射点落在模型外：不画，但要说出来（此前是完全静默的）
 		if (!target) Painter.warnPlaneMirrorNoTarget();
@@ -4163,6 +4239,9 @@ BARS.defineActions(function() {
 		side_menu: new Menu('selection_tool', () => {
 			let entries = [];
 			for (let id in selection_tools) {
+				// 社区版开关 community_selection_tool_block_mode（默认关闭）：关闭时侧边菜单里
+				// 不出现「所选块」这一项（行为点另有守卫，见 setSelectionToolMode / isBlockSelectMode）。
+				if (id == 'block' && !Settings.get('community_selection_tool_block_mode')) continue;
 				let entry = {
 					id,
 					name: selection_tools[id].name,
@@ -4218,6 +4297,9 @@ BARS.defineActions(function() {
 	 * 切进「所选块」子模式时需要按当前已选中的块重建纹理选区，否则会继续显示上一个子模式的选区。
 	 */
 	function setSelectionToolMode(id) {
+		// 社区版开关 community_selection_tool_block_mode（默认关闭）：关闭时「所选块」子模式不可达，
+		// 侧边菜单已隐藏该项，这里再挡一次侧边菜单之外的旁路（子快捷键等）。
+		if (id == 'block' && !Settings.get('community_selection_tool_block_mode')) return;
 		selection_tool.setIcon(selection_tools[id].icon);
 		selection_tool.mode = id;
 		selection_tool.select();
@@ -4314,7 +4396,8 @@ BARS.defineActions(function() {
 			face: {name: true, condition: () => !Format.image_editor},
 			selection: {name: true, condition: () => Format.image_editor},
 			element: {name: true, condition: () => !Format.image_editor},
-			same_color: {name: true, condition: () => !Format.image_editor},
+			// 社区版开关 community_paint_fill_replace_same（默认关闭）：关闭时下拉里不出现「同色替换」
+			same_color: {name: true, condition: () => !Format.image_editor && !!Settings.get('community_paint_fill_replace_same')},
 			selected_elements: {name: true, condition: () => !Format.image_editor && !settings.community_paint_fill_multi_select.value},
 			color_connected: true,
 			color: true,
@@ -4324,6 +4407,9 @@ BARS.defineActions(function() {
 	let fill_mode_select_set = fill_mode_select.set.bind(fill_mode_select);
 	fill_mode_select.set = function(key) {
 		if (settings.community_paint_fill_multi_select.value && key === 'selected_elements') key = 'element';
+		// 社区版开关 community_paint_fill_replace_same（默认关闭）：关闭时程序化设置（快捷键、插件、
+		// 旧 localStorage 值）也不能把填充模式停在「同色替换」，统一落到上游的 'color'。
+		if (key === 'same_color' && !Settings.get('community_paint_fill_replace_same')) key = 'color';
 		return fill_mode_select_set(key);
 	};
 	new BarSelect('copy_brush_mode', {
@@ -4501,9 +4587,13 @@ BARS.defineActions(function() {
 				_1: '_',
 				global: {type: 'checkbox', label: 'menu.mirror_painting.global', value: true, description: 'menu.mirror_painting.global.desc', condition: form => !form.physical},
 				// 反馈#387：轴面对称——按翻转轴面（偏移）镜像，而不是模型中线
-				plane: {type: 'checkbox', label: 'menu.mirror_painting.plane', description: 'menu.mirror_painting.plane.desc', condition: form => !form.physical},
+				// 社区版开关 community_mirror_paint_axis_plane（默认关闭）：关闭时该选项不出现，
+				// 行为点另有守卫（见 getMirrorPaintTargets / mirrorCenters / getPlaneMirrorTarget）。
+				plane: {type: 'checkbox', label: 'menu.mirror_painting.plane', description: 'menu.mirror_painting.plane.desc', condition: form => !form.physical && Settings.get('community_mirror_paint_axis_plane')},
 				local: {type: 'checkbox', label: 'menu.mirror_painting.local', description: 'menu.mirror_painting.local.desc', condition: form => !form.physical},
-				physical: {type: 'checkbox', label: 'menu.mirror_painting.physical', value: false, description: 'menu.mirror_painting.physical.desc'},
+				// 社区版开关 community_mirror_paint_physical（默认关闭）：关闭时该选项不出现，
+				// 行为点另有守卫（见 getMirrorPaintTargets 的物理分支）。
+				physical: {type: 'checkbox', label: 'menu.mirror_painting.physical', value: false, description: 'menu.mirror_painting.physical.desc', condition: () => Settings.get('community_mirror_paint_physical')},
 				axis: {type: 'inline_multi_select', label: 'menu.mirror_painting.axis', options: {x: 'X', y: 'Y', z: 'Z'}, value: {x: true, z: false}, description: 'menu.mirror_painting.axis.desc'},
 				_2: '_',
 				texture: {type: 'checkbox', label: 'menu.mirror_painting.texture', description: 'menu.mirror_painting.texture.desc'},
@@ -4577,11 +4667,14 @@ BARS.defineActions(function() {
 			&& (element.box_uv || UVEditor.getSelectedFaces(element).length > 0));
 	}
 	// #127 对称纹理：把所选面 UV 区域的贴图内容复制到同方块对面的 UV（按面的真实局部方向做镜像）。
+	// 社区版开关 community_paint_symmetric_texture（默认关闭）：关闭时笔刷工具栏/UV 右键菜单里
+	// 不出现该按钮（condition），执行函数首行再挡一次。
 	new Action('paint_symmetric_texture', {
 		icon: 'flip_to_back',
 		category: 'paint',
-		condition: () => (Modes.paint || Modes.edit) && Texture.getDefault() && hasSelectedMirrorFaces(),
+		condition: () => !!Settings.get('community_paint_symmetric_texture') && (Modes.paint || Modes.edit) && Texture.getDefault() && hasSelectedMirrorFaces(),
 		click() {
+			if (!Settings.get('community_paint_symmetric_texture')) return;
 			let texture = Texture.getDefault();
 			let faces = getMirrorRemedyFaces(texture);
 			if (!faces.length) {
@@ -4673,11 +4766,14 @@ BARS.defineActions(function() {
 		ctx.restore();
 		return true;
 	}
+	// 社区版开关 community_paint_face_mirror_copy（默认关闭）：关闭时笔刷工具栏/UV 右键菜单里
+	// 不出现该按钮（condition），执行函数首行再挡一次。
 	new Action('paint_face_mirror_copy', {
 		icon: 'flip',
 		category: 'paint',
-		condition: () => (Modes.paint || Modes.edit) && Texture.getDefault() && hasSelectedMirrorFaces(),
+		condition: () => !!Settings.get('community_paint_face_mirror_copy') && (Modes.paint || Modes.edit) && Texture.getDefault() && hasSelectedMirrorFaces(),
 		click() {
+			if (!Settings.get('community_paint_face_mirror_copy')) return;
 			let texture = Texture.getDefault();
 			let faces = getMirrorRemedyFaces(texture);
 			if (!faces.length) {

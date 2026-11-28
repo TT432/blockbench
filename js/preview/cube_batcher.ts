@@ -1,4 +1,5 @@
-// 社区版 cube 静态合批渲染（community_cube_batching，默认开）。
+// 社区版 cube 静态合批渲染（community_cube_batching，默认关：用户要求全部默认关，关闭时
+// 走上游「每 cube 一个 mesh」的渲染路径，功能与外观一致，只是 draw call 更多）。
 //
 // 机制：把全部符合条件的 Cube 按共享材质分桶，顶点用 cube.mesh.matrixWorld
 // 烘焙进每材质一个的全局 Mesh（model_3d 空间，跟随 model_3d 变换），模型渲染从
@@ -495,7 +496,7 @@ export const CubeBatcher = {
 			geoHlRef: null as unknown as THREE.BufferAttribute,
 			geoIndexRef: null as unknown as THREE.BufferAttribute,
 			posVer: 0, norVer: 0, uvVer: -1, hlVer: -1,
-			visible: mesh.visible !== false,
+			visible: this.effectiveVisible(cube),
 			flip: false,
 			composedFrame: true,
 			mw: new Float64Array(16),
@@ -517,6 +518,29 @@ export const CubeBatcher = {
 		let animated = this.element_animated.has(cube.uuid);
 		if (mesh.matrixAutoUpdate !== animated) mesh.matrixAutoUpdate = animated;
 		this.refreshSlotGeometry(slot, cube);
+	},
+
+	// 有效可见性的逐遍缓存（key = 组 uuid），每帧 watch 开头清空
+	_visible_cache: new Map<string, boolean>(),
+
+	/**
+	 * 有效可见性：除 cube 自身 mesh.visible 外，任一祖先组被隐藏（visibility === false）时
+	 * 该 cube 也不应渲染。非合批路径由场景图父级 visible 继承生效，合批后的几何是独立
+	 * mesh，必须自己算这条链——社区版开关 community_group_hide_cascade 关闭时正是靠
+	 * 组自身标志隐藏整棵子树，若不补这条链，关掉级联后隐藏组仍然看得见组内方块。
+	 */
+	effectiveVisible(cube) {
+		if (cube.mesh && cube.mesh.visible === false) return false;
+		return this.groupChainVisible(cube.parent);
+	},
+	groupChainVisible(node) {
+		if (!(node instanceof Group)) return true;
+		let cache = this._visible_cache;
+		let cached = cache.get(node.uuid);
+		if (cached !== undefined) return cached;
+		let visible = node.visibility !== false && this.groupChainVisible(node.parent);
+		cache.set(node.uuid, visible);
+		return visible;
 	},
 
 	createBatch(material: THREE.Material, capacitySlots: number): BatchRecord {
@@ -704,6 +728,8 @@ export const CubeBatcher = {
 		}
 		if (!this.batches.size) return;
 		this._frame_no++;
+		// 组可见性可能在任意事件里变（大纲眼睛 / 集合显隐 / 快捷键），逐帧重算
+		this._visible_cache.clear();
 
 		// 新 cube 发现扫描：setup 事件触发；数量校验每 30 帧一次（Cube.all 是重建型 getter）
 		if (this._discovery_pending || (this._frame_no % 30 === 0 && Cube.all.length !== this._last_cube_count)) {
@@ -786,7 +812,7 @@ export const CubeBatcher = {
 				}
 			}
 			if (slot.geoHlRef.version !== slot.hlVer) this.copySlotHighlight(slot);
-			let visible = mesh.visible !== false;
+			let visible = this.effectiveVisible(slot.cube);
 			if (visible !== slot.visible) {
 				slot.visible = visible;
 				this.writeSlotIndices(slot);
@@ -863,7 +889,13 @@ export const CubeBatcher = {
 					// 单位阵），只有这里的选择性遍历能重组它们；随 cube 子树一起跳过会让
 					// 像素网格永远停在未旋转的初始姿态（"旋转归零"错位），移动方块
 					// （updateTransform 强制级联）才短暂复位。
-					for (let grandchild of child.children) this.updateModelNode(grandchild, false);
+					// 社区版开关 community_pixel_grid_follow_rotation（默认关）：像素网格盒上带
+					// pixel_grid_follow_rotation=false 标记时（见 cube.js / mesh.js updatePixelGrid）
+					// 不为它重组矩阵 —— 网格冻结在创建姿态（原版表现）；其余 gizmo 照常重组。
+					for (let grandchild of child.children) {
+						if (grandchild.userData?.pixel_grid_follow_rotation === false) continue;
+						this.updateModelNode(grandchild, false);
+					}
 					continue;
 				}
 				child.updateMatrixWorld(force);
@@ -999,9 +1031,10 @@ export const CubeBatcher = {
 
 CubeBatcher.init();
 
+// 默认关闭（用户要求全部默认关）：关闭时 setEnabled(false) 让所有 cube 走非合批路径。
 new Setting('community_cube_batching', {
 	category: 'community',
-	value: true,
+	value: false,
 	onChange(value) {
 		CubeBatcher.setEnabled(!!value);
 	}

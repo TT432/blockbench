@@ -848,10 +848,11 @@ export const UVEditor = {
 			slider.update();
 		}
 		// 编号66：滑块栏不在任何 Toolbar 内，BARS.updateConditions 不会刷新它，需手动同步可见性与勾选状态
+		// 社区版开关 community_uv_lock_size 关闭时该按钮整块不显示（按钮状态与设置一致：不出现即未启用）。
 		let uv_lock_toggle = BarItems.uv_lock_size;
 		if (uv_lock_toggle && uv_lock_toggle.node) {
 			let lockable = UVEditor.getMappableElements().filter(el => 'uv_lock' in el);
-			let show = !!Modes.edit && lockable.length > 0;
+			let show = !!Modes.edit && lockable.length > 0 && !!Settings.get('community_uv_lock_size');
 			uv_lock_toggle.node.style.setProperty('display', show ? 'block' : 'none');
 			if (show) {
 				uv_lock_toggle.value = lockable.every(el => el.uv_lock);
@@ -2809,11 +2810,15 @@ BARS.defineActions(function() {
 		}
 	})
 	// 编号66：锁定 UV 大小的开关，显示在 UV 编辑器底部滑块栏（displayTools 中同步可见性与状态）
+	// 开关 community_uv_lock_size（默认关闭）关闭时：按钮不出现在滑块栏、面属性的逐面勾选框不渲染、
+	// 生成贴图时忽略元素上的 uv_lock 标记（见 texture_generator.js 的 uv_lock 分支）。
 	new Toggle('uv_lock_size', {
 		icon: 'fas.fa-lock',
 		category: 'uv',
-		condition: {modes: ['edit']},
+		condition: () => Condition({modes: ['edit']}) && !!Settings.get('community_uv_lock_size'),
 		onChange(value) {
+			// 执行函数首行守卫：开关关闭时（含插件/脚本直接 trigger 的旁路）不写元素标记
+			if (!Settings.get('community_uv_lock_size')) return;
 			let elements = UVEditor.getMappableElements().filter(el => 'uv_lock' in el);
 			if (!elements.length) return;
 			Undo.initEdit({elements, uv_only: true});
@@ -3033,6 +3038,9 @@ Interface.definePanels(function() {
 				all_elements: [],
 				display_uv: settings.display_uv.value,
 				selection_outline: '',
+				// 社区版开关 community_uv_lock_size（默认关闭）在 Vue 侧的镜像字段：
+				// 面属性面板里的逐面「UV 锁定」勾选框按它显隐（Settings.get 不是响应式依赖，须走 data 字段）。
+				uv_lock_enabled: !!Settings.get('community_uv_lock_size'),
 
 				face_names: {
 					north: tl('face.north'),
@@ -5105,6 +5113,8 @@ Interface.definePanels(function() {
 				},
 				toggleFaceUVLock(key, event) {
 					// 编号65：锁定后该面在新建/追加贴图（重排 UV）时不改变自身 UV 大小范围
+					// 社区版开关 community_uv_lock_size 关闭时该勾选框不渲染，这里再挡一次旁路调用
+					if (!Settings.get('community_uv_lock_size')) return;
 					let value = !this.mappable_elements[0].faces[key].uv_lock;
 					Undo.initEdit({elements: Cube.selected, uv_only: true})
 					UVEditor.forCubes(obj => {
@@ -5216,7 +5226,7 @@ Interface.definePanels(function() {
 								
 							<label style="width: 76px;">Enabled</label>
 
-							<label style="width: 50px;" title="${tl('uv_editor.face_properties.uv_lock.desc')}">${tl('uv_editor.face_properties.uv_lock')}</label>
+							<label style="width: 50px;" v-if="uv_lock_enabled" title="${tl('uv_editor.face_properties.uv_lock.desc')}">${tl('uv_editor.face_properties.uv_lock')}</label>
 
 							<label style="width: 120px;" class="flexible">Texture</label>
 
@@ -5252,7 +5262,7 @@ Interface.definePanels(function() {
 								
 								<input type="checkbox" :checked="mappable_elements[0].faces[key].texture !== null" @change="toggleFaceEnabled(key, $event)" @pointerdown.stop>
 
-								<input type="checkbox" style="width: 50px;" title="${tl('uv_editor.face_properties.uv_lock.desc')}" :checked="mappable_elements[0].faces[key].uv_lock" @change="toggleFaceUVLock(key, $event)" @pointerdown.stop>
+								<input type="checkbox" style="width: 50px;" v-if="uv_lock_enabled" title="${tl('uv_editor.face_properties.uv_lock.desc')}" :checked="mappable_elements[0].faces[key].uv_lock" @change="toggleFaceUVLock(key, $event)" @pointerdown.stop>
 
 								<label>{{ face_names[key] }}</label>
 

@@ -415,7 +415,11 @@ export function resizeWindow(event) {
 }
 
 export function setProjectTitle(title) {
-	let window_title = 'Blockbench Community';
+	// 社区版开关 community_branding（默认关闭）：关闭时窗口标题后缀还原为上游的「 - Blockbench」，
+	// 开启时用社区版名称。index.html 里的静态 <title> 只在首次绘制前有效，启动后由这里接管。
+	let branding = (typeof Settings !== 'undefined' && settings.community_branding) ? !!settings.community_branding.value : true;
+	let brand_name = branding ? 'Blockbench Community' : 'Blockbench';
+	let window_title = brand_name;
 	if (title == undefined && Project.name) {
 		title = Project.name
 	}
@@ -429,7 +433,7 @@ export function setProjectTitle(title) {
 				title = title.replace(/^geometry\./,'').replace(/:[a-z0-9.]+/, '')
 			}
 		}
-		window_title = title+' - Blockbench Community';
+		window_title = title+' - '+brand_name;
 	} else {
 		Prop.file_name = Prop.file_name_alt = ''
 	}

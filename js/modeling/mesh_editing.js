@@ -635,11 +635,14 @@ BARS.defineActions(function() {
 			Undo.finishEdit('Convert elements to meshes', {elements: new_meshes, outliner: true});
 		}
 	})
+	// 社区版功能「转换为方块」默认关闭（设置 → 社区版功能 → 转换为方块）：
+	// 关闭时菜单栏 工具 → 转换为方块 的入口不出现，执行函数首行再挡一次防旁路。
 	new Action('convert_mesh_to_cubes', {
 		icon: 'fa-cube',
 		category: 'edit',
-		condition: {modes: ['edit'], features: ['meshes'], method: () => Mesh.selected.length},
+		condition: {modes: ['edit'], features: ['meshes'], method: () => !!Settings.get('community_convert_mesh_to_cubes') && Mesh.selected.length},
 		click() {
+			if (!Settings.get('community_convert_mesh_to_cubes')) return;
 			let tolerance = 1e-4;
 			let min_plate_thickness = 1;
 			let source_meshes = Mesh.selected.slice();

@@ -625,7 +625,9 @@ export const MenuBar = {
 				Blockbench.openLink('https://github.com/JannisX11/blockbench/issues');
 			}},
 			new MenuSeparator('community'),
-			{name: 'menu.help.community_feedback', id: 'community_feedback', icon: 'fa-solid.fa-comment-dots', click: () => {
+			// 社区版开关 community_help_menu_entry 默认关闭：这三项（问题反馈 / 社区版功能 / 社区版更新日志）
+			// 是社区版入口，关闭时帮助菜单里不出现；Molang 手册属于 community_molang_manual，不受影响。
+			{name: 'menu.help.community_feedback', id: 'community_feedback', icon: 'fa-solid.fa-comment-dots', condition: () => Settings.get('community_help_menu_entry'), click: () => {
 				Blockbench.openLink('https://my.feishu.cn/share/base/form/shrcnfR7JgUKd19Hav282d7Y6ve');
 			}},
 			'community_features',

@@ -1020,8 +1020,11 @@ StateMemory.init("timeline_channels", "object", {
 });
 
 // 反馈#185：时间轴「播放速度」滑条值记住上一次的设定（跨工程/跨启动）。
+// 社区版开关 community_playback_settings_memory：默认关闭，关闭时不恢复上次的速度（启动恒为 100%）。
 StateMemory.init('timeline_playback_speed', 'number', 100);
-Timeline.playback_speed = limitNumber(StateMemory.timeline_playback_speed, 0, 10000);
+Timeline.playback_speed = Settings.get('community_playback_settings_memory')
+	? limitNumber(StateMemory.timeline_playback_speed, 0, 10000)
+	: 100;
 
 Interface.definePanels(() => {
 	function eventTargetToAnimator(target) {
@@ -1644,6 +1647,8 @@ Interface.definePanels(() => {
 
 						Undo.initEdit({keyframes: Timeline.selected});
 						Timeline.dragging_keyframes = true;
+						// 反馈#397：拖动会话开始，表达式关键帧按「起始表达式 + 累计值」写回
+						Keyframe.beginOffsetDrag();
 
 						for (var kf of Timeline.selected) {
 							kf.time_before = kf.time;
@@ -1810,6 +1815,8 @@ Interface.definePanels(() => {
 						}
 
 						if (is_setup) {
+							// 反馈#397：拖动会话结束，恢复逐次调用 offset() 的原有语义
+							Keyframe.endOffsetDrag();
 							var deleted = []
 							for (var kf of Timeline.selected) {
 								delete kf.time_before;
@@ -1966,6 +1973,8 @@ Interface.definePanels(() => {
 					if (e1.button > 0) return;
 					convertTouchEvent(e1);
 					let original_values = {};
+					// 反馈#397：本次手势内每个关键帧已累计写入的数值偏移
+					let applied_values = {};
 					let values_changed;
 					let is_setup = false;
 					let keyframes = this.graph_editor_animator[this.graph_editor_channel].filter(kf => kf.selected);
@@ -1977,10 +1986,22 @@ Interface.definePanels(() => {
 						Undo.initEdit({keyframes});
 						values_changed = false;
 						Timeline.dragging_keyframes = true;
+						// 反馈#397：缩放拖动也是拖动手势，表达式关键帧按「起始表达式 + 累计值」写回
+						Keyframe.beginOffsetDrag();
 						is_setup = true;
 
 						for (let kf of keyframes) {
-							original_values[kf.uuid] = kf.display_value || kf.get(axis);
+							// 反馈#397：表达式关键帧的 get() 返回字符串，直接取负得 NaN。
+							// 缩放语义基于当前数值，故取数值参考值：曲线采样值优先，
+							// 取不到时退回 calc() 求值（只作参考，不改写表达式本身）。
+							let reference = kf.display_value;
+							if (!reference || typeof reference != 'number') {
+								let stored = kf.get(axis);
+								reference = (typeof stored == 'number') ? stored : kf.calc(axis);
+							}
+							if (typeof reference != 'number' || !isFinite(reference)) reference = 0;
+							original_values[kf.uuid] = reference;
+							applied_values[kf.uuid] = 0;
 						}
 					}
 
@@ -2006,7 +2027,14 @@ Interface.definePanels(() => {
 								origin = Math.lerp(original_range[0], original_range[1], 0.5);
 							}
 							let target_value = (original_values[kf.uuid] - origin) * value + origin;
-							kf.offset(axis, -kf.get(axis) + target_value);
+							// 反馈#397：旧写法 `-kf.get(axis) + target_value` 在表达式关键帧上
+							// 是 `-字符串 + 数值` = NaN，NaN 会被原样写进关键帧。
+							// 改为按「目标值 − 起点参考值 − 已写入偏移」的累计增量偏移：
+							// 数值关键帧最终落在 target_value（与旧行为等价），
+							// 表达式关键帧写回 `(起始表达式) + 累计值`。
+							let delta = target_value - original_values[kf.uuid] - applied_values[kf.uuid];
+							applied_values[kf.uuid] += delta;
+							kf.offset(axis, delta);
 							values_changed = true;
 						}
 						let text = Math.round(value * 100) + '%';
@@ -2022,6 +2050,8 @@ Interface.definePanels(() => {
 						removeEventListeners(document, 'mouseup touchend', off);
 
 						if (is_setup) {
+							// 反馈#397：拖动会话结束，恢复逐次调用 offset() 的原有语义
+							Keyframe.endOffsetDrag();
 							Blockbench.setStatusBarText();
 							if (values_changed) {
 								Undo.finishEdit('Amplify keyframes');
@@ -2436,9 +2466,15 @@ BARS.defineActions(function() {
 		icon: 'fa-repeat',
 		category: 'animation',
 		condition: {modes: ['animate']},
-		default: false,
 		// 反馈#185：循环播放开关记住上一次的状态（跨工程/跨启动）。
-		save_on_restart: true,
+		// 社区版开关 community_playback_settings_memory：默认关闭，关闭时既不恢复上次状态也不落盘
+		// （每次启动都是默认关），并沿用原来的 localStorage 键 bar_item_value.looped_animation_playback。
+		default: !!Settings.get('community_playback_settings_memory')
+			&& localStorage.getItem('bar_item_value.looped_animation_playback') == 'true',
+		onChange(value) {
+			if (!Settings.get('community_playback_settings_memory')) return;
+			localStorage.setItem('bar_item_value.looped_animation_playback', (!!value).toString());
+		},
 	})
 	new NumSlider('slider_animation_speed', {
 		category: 'animation',
@@ -2453,7 +2489,10 @@ BARS.defineActions(function() {
 		},
 		change: function(modify) {
 			Timeline.playback_speed = limitNumber(modify(Timeline.playback_speed), 0, 10000)
-			StateMemory.set('timeline_playback_speed', Timeline.playback_speed)
+			// 社区版开关 community_playback_settings_memory：关闭时不写回记忆（滑条本身照常工作）
+			if (Settings.get('community_playback_settings_memory')) {
+				StateMemory.set('timeline_playback_speed', Timeline.playback_speed)
+			}
 		},
 		getInterval: (e) => {
 			var val = BarItems.slider_animation_speed.get()

@@ -140,6 +140,9 @@ new Property(CubeFace, 'enum', 'cullface', {values: ['', 'north', 'south', 'west
 new Property(CubeFace, 'string', 'material_name');
 new Property(CubeFace, 'boolean', 'enabled', {default: true});
 // 编号65：锁定后该面在新建/追加贴图（重排 UV）时不改变自身 UV 大小范围
+// 社区版开关 community_uv_lock_size（默认关闭）：本 Property 只承载数据（无面板入口，故不做注册级门控），
+// 关闭后所有读取点都不再生效——uv.js 的锁按钮/逐面勾选框不渲染，
+// texture_generator.js 的 faceRect() 与 boxUVCubeTemplate 分支忽略该标记。
 new Property(CubeFace, 'boolean', 'uv_lock', {default: false});
 
 CubeFace.opposite = {
@@ -1111,6 +1114,8 @@ new Property(Cube, 'boolean', 'rescale', {
 new Property(Cube, 'boolean', 'locked');
 // 编号65：锁定后方块在新建/追加贴图（重排 UV）时不改变自身 UV 大小范围与位置
 // 编号66：开关从元素面板移到 UV 编辑器底部滑块栏（uv.js 的 uv_lock_size Toggle）
+// 社区版开关 community_uv_lock_size（默认关闭）：Property 本身只承载数据（无面板入口，不做注册级门控），
+// 关闭后读取点全部失效，见 uv.js displayTools / toggleFaceUVLock 与 texture_generator.js 的 uv_lock 分支。
 new Property(Cube, 'boolean', 'uv_lock', {default: false});
 new Property(Cube, 'boolean', 'shade', {
 	default: true,
@@ -1172,7 +1177,30 @@ function getRescalingFactor(angle) {
 	return 1 / Math.cos(Math.degToRad(angle));
 }
 
+/**
+ * 社区版开关 community_pixel_grid_follow_rotation（默认关）的网格盒姿态开关，Cube/Mesh 共用。
+ * three.js r129 没有 matrixWorldAutoUpdate：父级 updateMatrixWorld(force) 会无条件重算子节点的世界矩阵，
+ * 所以「不跟随旋转」只能把网格盒自身的 updateMatrixWorld 挡掉——先按当前姿态 compose 一次，
+ * 再把方法换成空函数，此后世界矩阵保持不动（网格冻结在创建/关闭那一刻的姿态，重建网格才更新）。
+ * 开启时恢复原型方法并立刻重组一次，网格随元素当前姿态走。
+ */
+function setPixelGridFollowRotation(box, follow) {
+	if (!box) return;
+	box.userData.pixel_grid_follow_rotation = !!follow;
+	if (follow) {
+		delete box.updateMatrixWorld;
+		box.matrixWorldNeedsUpdate = true;
+		if (box.parent) box.parent.updateMatrixWorld(true);
+	} else {
+		// 先按当前姿态同步一次，再冻结（否则冻结的是上一次的旧姿态）
+		if (box.parent) box.parent.updateMatrixWorld(true);
+		box.updateMatrixWorld = frozenGridUpdateMatrixWorld;
+	}
+}
+function frozenGridUpdateMatrixWorld() {}
+
 new NodePreviewController(Cube, {
+
 	setup(element) {
 		let mesh = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), Canvas.emptyMaterials[0]);
 		Project.nodes_3d[element.uuid] = mesh;
@@ -1606,6 +1634,12 @@ new NodePreviewController(Cube, {
 	updatePixelGrid(cube) {
 		var mesh = cube.mesh;
 		if (mesh === undefined) return;
+		// 社区版开关 community_pixel_grid_follow_rotation（默认关）：像素网格是否跟随元素当前旋转姿态。
+		// 由 setPixelGridFollowRotation() 落实：开启时网格盒随父 mesh 的世界矩阵持续更新（合批跳过分支
+		// 也会为它重组矩阵）；关闭时冻结在创建那一刻的姿态（原版表现：转动方块后网格仍按旧姿态绘制，
+		// 直到网格被重建才复位）。开关切换时对已存在网格盒的即时生效见 setup_settings.js
+		// applyPixelGridFollowRotation()。
+		let follow_rotation = !!Settings.get('community_pixel_grid_follow_rotation');
 		let grid_enabled = (Modes.paint && settings.painting_grid.value) || (Modes.edit && settings.pixel_grid.value)
 		// #87：无既有网格且当前不需要网格时直接返回，避免模式切换时对每个元素做 remove/dispose
 		if (!grid_enabled && !mesh.grid_box) return;
@@ -1631,6 +1665,7 @@ new NodePreviewController(Cube, {
 		box.updateMatrix();
 		mesh.grid_box = box;
 		mesh.add(box);
+		setPixelGridFollowRotation(box, follow_rotation);
 
 		this.dispatchEvent('update_painting_grid', {element: cube});
 	},
@@ -1693,9 +1728,12 @@ BARS.defineActions(function() {
 	new Action('negative_outline', {
 		icon: 'border_outer',
 		category: 'edit',
-		condition: () => Modes.edit && Project && Format.edit_mode !== false && !Format.image_editor
+		// 社区版功能「负尺寸描边」默认关闭（设置 → 社区版功能 → 负尺寸描边）：
+		// 关闭时菜单栏 编辑 → 添加元素区 的入口不出现，执行函数首行再挡一次防旁路。
+		condition: () => !!Settings.get('community_negative_outline') && Modes.edit && Project && Format.edit_mode !== false && !Format.image_editor
 			&& (Outliner.selected.some(el => el instanceof Cube) || Group.multi_selected.length > 0),
 		click: function () {
+			if (!Settings.get('community_negative_outline')) return;
 			let targets = new Set();
 			Outliner.selected.forEach(el => { if (el instanceof Cube) targets.add(el); });
 			Group.multi_selected.forEach(g => {
@@ -2313,5 +2351,6 @@ BARS.defineActions(function() {
 Object.assign(window, {
 	CubeFace,
 	Cube,
-	adjustFromAndToForInflateAndStretch
+	adjustFromAndToForInflateAndStretch,
+	setPixelGridFollowRotation
 });

@@ -164,11 +164,14 @@ BARS.defineActions(function() {
 		}
 	})
 	// 编号77：对选中的多个方块单独检测完全重叠（右键菜单入口）
+	// 社区版功能「检测完全重叠的方块」默认关闭（设置 → 社区版功能 → 检测完全重叠的方块）：
+	// 关闭时右键入口不出现，执行函数首行再挡一次防旁路。
 	new Action('check_overlapping_cubes', {
 		icon: 'fa-cubes',
 		category: 'edit',
-		condition: () => Format.edit_mode && Cube.selected.length >= 2,
+		condition: () => !!Settings.get('community_overlap_check') && !!Format.edit_mode && Cube.selected.length >= 2,
 		click() {
+			if (!Settings.get('community_overlap_check')) return;
 			let {overlap_groups, overlapping_cubes, removable_cubes} = findOverlappingCubes(Cube.selected);
 			if (!overlap_groups.length) {
 				Blockbench.showQuickMessage('message.no_overlapping_cubes', 2500);

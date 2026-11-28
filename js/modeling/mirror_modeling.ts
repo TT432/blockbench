@@ -14,8 +14,15 @@ import { flipNameOnAxis } from "./transform";
  *
  * 语义改为「对侧自己的编辑前坐标 + 源元素在该轴的编辑增量」：两侧互为镜像时增量结果与旧行为
  * 完全一致（就是源值），一侧被挪开时对侧就留在自己的位置上。
+ *
+ * 反馈#393 第三次复报：上一轮只回填了 from/to/position/origin（Mesh 只有 vertices），
+ * **rotation / scale / stretch 仍然整份照抄源值**，同一个缺陷在对侧表现为「角度被整体取反、
+ * 自己单独调过的拉伸被抹掉」。旋转是轴向量，绕 S 集合镜像后 r_i = det(S)·sign_i·r_i；
+ * 平移轴上 sign_i = +1，所以旋转增量的方向要乘 det（单轴镜像 -1、双轴镜像 +1）。
+ * 两侧本来就互为镜像时，对侧旧值恰为 det·源旧值，回填结果与「照抄源再 flip」逐位相同，
+ * 镜像轴行为完全不受影响。
  */
-function restoreOwnOffAxis(element: OutlinerElement, before: any, source: any, axis: number) {
+function restoreOwnOffAxis(element: OutlinerElement, before: any, source: any, axis: number, rotation_sign: number) {
 	let target = element as any;
 	// 源元素的编辑前快照：undo 在 initEdit 里记录，finishEdit 期间仍然可用
 	let pre_source = (Undo.current_save?.elements as any)?.[source.uuid];
@@ -27,16 +34,17 @@ function restoreOwnOffAxis(element: OutlinerElement, before: any, source: any, a
 		let value = now[axis] - before_value[axis];
 		return isFinite(value) ? value : undefined;
 	}
-	function restore(field: string) {
+	/** 对侧该字段该轴 = 对侧旧值 + sign·源增量 */
+	function restore(field: string, sign: number = 1) {
 		let own = before[field];
 		let increase = delta(field);
 		if (!Array.isArray(own) || !Array.isArray(target[field]) || increase === undefined) return;
-		target[field][axis] = own[axis] + increase;
+		target[field][axis] = own[axis] + sign * increase;
 	}
 
 	if (target.vertices && before.vertices) {
 		// vertices 是相对 origin 的坐标（见 Mesh.transferOrigin），这类元素的平移只落在顶点上；
-		// origin 是枢轴，平移时不跟着走，所以只回填顶点。
+		// origin 是枢轴，平移时不跟着走，所以坐标部分只回填顶点（顶点增量与镜像方向无关）。
 		for (let key in target.vertices) {
 			let own = before.vertices[key];
 			if (!Array.isArray(own) || !Array.isArray(target.vertices[key])) continue;
@@ -44,13 +52,51 @@ function restoreOwnOffAxis(element: OutlinerElement, before: any, source: any, a
 			if (increase === undefined) continue;
 			target.vertices[key][axis] = own[axis] + increase;
 		}
-		return;
+	} else {
+		restore('from');
+		restore('to');
+		restore('position');
+		// Cube 等把几何的绝对坐标放在 from/to，origin 是同一坐标系里的枢轴，一起回填
+		restore('origin');
 	}
-	restore('from');
-	restore('to');
-	restore('position');
-	// Cube 等把几何的绝对坐标放在 from/to，origin 是同一坐标系里的枢轴，一起回填
-	restore('origin');
+	// 反馈#393 第三次复报：角度/缩放/拉伸也按「对侧旧值 + 源增量」，不再照抄源的绝对值
+	restore('rotation', rotation_sign);
+	restore('scale');
+	restore('stretch');
+}
+
+/**
+ * 反馈#393 第三次复报：与轴无关的标量（`Cube.inflate`）同样改成「对侧旧值 + 源增量」。
+ * 它只有一个数值、不分轴，因此只能在「存在非镜像轴」时整体应用一次（不能按轴循环，
+ * 否则同一个增量会被叠加三次）。
+ */
+function restoreOwnSharedScalars(element: OutlinerElement, before: any, source: any) {
+	let target = element as any;
+	let pre_source = (Undo.current_save?.elements as any)?.[source.uuid];
+	if (!target || !before || !pre_source) return;
+	for (let field of ['inflate']) {
+		let own = before[field], now = source?.[field], pre = pre_source?.[field];
+		if (typeof own != 'number' || typeof now != 'number' || typeof pre != 'number') continue;
+		if (typeof target[field] != 'number') continue;
+		let increase = now - pre;
+		if (!isFinite(increase)) continue;
+		target[field] = own + increase;
+	}
+}
+
+/**
+ * 反馈#393 第三次复报：祖先组同步要用的「编辑前变换」快照。
+ * 智能复制组的 initEdit 会把两侧成员子树里每个组的 origin/rotation/scale 记进
+ * `SmartCopyGroup.pre_group_transforms`，这里直接取用（两侧都在快照里，不会拿到已被改过的值）。
+ * 不是智能复制组配对、或快照缺失时返回 undefined，`updateParentNodeCounterpart` 于是保持
+ * 旧的「整份照抄源 + flip」行为——纯镜像建模（无智能复制组）的祖先同步因此完全不变。
+ */
+function before_transforms(source: OutlinerNode, counterpart: OutlinerNode) {
+	if (typeof SmartCopyGroup == 'undefined' || !SmartCopyGroup.pre_group_transforms) return undefined;
+	let source_before = SmartCopyGroup.pre_group_transforms.get(source.uuid);
+	let own_before = SmartCopyGroup.pre_group_transforms.get(counterpart.uuid);
+	if (!source_before || !own_before) return undefined;
+	return {own: own_before, source: source_before};
 }
 
 export const MirrorModeling = {
@@ -107,10 +153,13 @@ export const MirrorModeling = {
 			}
 			// 反馈#393：非镜像轴上不能照抄源的绝对坐标，逐轴回填「对侧自己的旧坐标 + 源的编辑增量」
 			if (cached_data?.smart_pair) {
+				// det(S)：单轴镜像 -1、双轴镜像 +1，旋转增量的方向按它取反（第三次复报）
+				let det = mirror_axes.length % 2 ? -1 : 1;
 				for (let axis = 0; axis < 3; axis++) {
 					if (mirror_axes.includes(axis)) continue;
-					restoreOwnOffAxis(mirror_element, element_before_snapshot, original, axis);
+					restoreOwnOffAxis(mirror_element, element_before_snapshot, original, axis, det);
 				}
+				restoreOwnSharedScalars(mirror_element, element_before_snapshot, original);
 			}
 
 			mirror_element.extend({
@@ -144,7 +193,7 @@ export const MirrorModeling = {
 
 				let before_snapshot = parent_b instanceof Group ? parent_b.getSaveCopy() : undefined;
 				MirrorModeling.updateParentNodeCounterpart(parent_b, parent,
-					mirror_centers.length ? mirror_centers : undefined, mirror_axes);
+					mirror_centers.length ? mirror_centers : undefined, mirror_axes, before_transforms(parent, parent_b));
 				if (parent_b instanceof Group) MirrorModeling.insertGroupIntoUndo(parent_b, undo_aspects, before_snapshot);
 
 				updateParent(parent, parent_b);
@@ -220,8 +269,12 @@ export const MirrorModeling = {
 	 * 三成员链里有两个成员在同一侧），祖先组必须按「这一对的中轴」镜像，否则内容编辑会
 	 * 顺手把对侧成员根的 origin 翻到全局镜像位置——第三个成员于是和第二个重合。
 	 * 反馈#305 后续③：`axes` 是参与镜像的轴列表（对角对称有两轴），旋转按轴向量规则换算。
+	 * 反馈#393 第三次复报：`before` 给出这一对祖先组编辑前的变换（来自
+	 * `SmartCopyGroup.pre_group_transforms`），非镜像轴据此改成「对侧自身旧值 + 源增量」；
+	 * 缺省（纯镜像建模、或快照缺失）时保持旧的「整份照抄源 + flip」行为。
 	 */
-	updateParentNodeCounterpart(node: OutlinerNode, original: OutlinerNode, centers?: number[], axes: number[] = [0]) {
+	updateParentNodeCounterpart(node: OutlinerNode, original: OutlinerNode, centers?: number[], axes: number[] = [0],
+		before?: {own?: MirrorModelingTransformSnapshot, source?: MirrorModelingTransformSnapshot}) {
 		node.extend({
 			position: 'position' in original ? original.position : undefined,
 			origin: 'origin' in original ? original.origin : undefined,
@@ -229,6 +282,9 @@ export const MirrorModeling = {
 			scale: 'scale' in original ? original.scale : undefined,
 			// color: 'color' in original ? original.color : undefined,
 		});
+
+		// det(S)·sign_i：单轴镜像时该轴旋转分量保留、另两轴取反；双轴镜像时反过来
+		let det = axes.length % 2 ? -1 : 1;
 
 		if ('origin' in node) {
 			for (let axis of axes) {
@@ -238,10 +294,26 @@ export const MirrorModeling = {
 			}
 		}
 		if ('rotation' in node) {
-			// det(S)·sign_i：单轴镜像时该轴旋转分量保留、另两轴取反；双轴镜像时反过来
-			let det = axes.length % 2 ? -1 : 1;
 			for (let i = 0; i < 3; i++) {
 				node.rotation[i] = det * (axes.includes(i) ? -1 : 1) * node.rotation[i];
+			}
+		}
+		// 反馈#393 第三次复报：非镜像轴上的祖先组同样按「对侧自身旧值 + 源增量」，
+		// 不再整份照抄源的绝对位移/角度/缩放（否则断链后把一侧挪开再编辑组内内容时，
+		// 对侧祖先组会跳到源的位置、角度也被整体取反）。
+		// 两侧本来就互为镜像时「对侧旧值 = 镜像后的源旧值」，结果与上面的 flip 逐位一致。
+		if (!before?.own || !before?.source) return;
+		let own_before = before.own, source_before = before.source;
+		for (let i = 0; i < 3; i++) {
+			if (axes.includes(i)) continue;
+			if ('origin' in node && Array.isArray(own_before.origin) && Array.isArray(source_before.origin) && Array.isArray(original.origin)) {
+				node.origin[i] = own_before.origin[i] + (original.origin[i] - source_before.origin[i]);
+			}
+			if ('rotation' in node && Array.isArray(own_before.rotation) && Array.isArray(source_before.rotation) && Array.isArray(original.rotation)) {
+				node.rotation[i] = own_before.rotation[i] + det * (original.rotation[i] - source_before.rotation[i]);
+			}
+			if ('scale' in node && Array.isArray(node.scale) && Array.isArray(own_before.scale) && Array.isArray(source_before.scale) && Array.isArray(original.scale)) {
+				node.scale[i] = own_before.scale[i] + (original.scale[i] - source_before.scale[i]);
 			}
 		}
 	},
@@ -387,6 +459,15 @@ interface MirrorModelingCachedData {
 	smart_pair?: boolean
 	mirror_axes?: number[]
 	mirror_centers?: number[]
+}
+/**
+ * 反馈#393 第三次复报：祖先组同步用的编辑前变换快照（与
+ * `SmartCopyGroup.pre_group_transforms` 的条目同构：origin/rotation/scale）。
+ */
+interface MirrorModelingTransformSnapshot {
+	origin?: number[]
+	rotation?: number[]
+	scale?: number[]
 }
 interface MirrorModelingElementTypeOptions {
 	check_parent_symmetry?: boolean

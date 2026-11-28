@@ -39,9 +39,10 @@ export const COMMUNITY_FEATURES: CommunityFeature[] = [
 		name: '尺寸滑条的自身轴锁定',
 		area: '编辑模式',
 		kind: '新增',
-		entry: '元素面板 →「尺寸」行 → 行尾的锁按钮（与「位置」「旋转」行的锁同一位置）',
-		summary: '开启后三根尺寸滑条沿「第一个选中」的组或方块的自身轴缩放，而不是模型坐标轴：每个方块只改自己沿该轴的厚度，厚度围绕自身中心变化，方块之间不移动（与「位置」「旋转」的自身轴锁定同一套参考对象）。锁关闭时保持原行为（沿坐标轴缩放，可选围绕枢轴点）。只作用于元素面板的尺寸滑条，视口里的尺寸 gizmo 不跟随。',
+		entry: '元素面板 →「尺寸」行 → 行尾的锁按钮（与「位置」「旋转」行的锁同一位置）；也可在设置 → 社区版功能 → 编辑里切换',
+		summary: '开启后三根尺寸滑条与视口里的尺寸 gizmo 都沿「第一个选中」的组或方块的自身轴缩放，而不是模型坐标轴：每个方块只改自己沿该轴的厚度，厚度围绕自身中心变化，方块之间不移动（与「位置」「旋转」的自身轴锁定同一套参考对象）。锁关闭时保持原行为（沿坐标轴缩放，可选围绕枢轴点）。',
 		compare: '原版只有位置与旋转可以做自身轴锁定，尺寸只能沿模型坐标轴缩放。',
+		toggle: '设置 → 社区版功能 → 编辑 → 尺寸：锁定到自身轴（默认关闭；与元素面板「尺寸」行尾的锁按钮为同一个开关）',
 	},
 	{
 		id: 'mirror_painting_axis_plane',
@@ -51,6 +52,7 @@ export const COMMUNITY_FEATURES: CommunityFeature[] = [
 		entry: '绘画模式 → 工具条「镜像绘画」设置 → 勾选「轴面对称」（位于「全局对称」与「局部对称」之间）；轴面位置在视口右上角「翻转轴面」面板里调',
 		summary: '按「翻转轴面」面板里的轴面偏移镜像画笔落点，而不是固定用模型中线，把轴面挪到模型的对称面上，描边就能照着调整后的坐标对称过去。轴选项含 X/Y/Z 三个轴（Y 用于上下对称）。轴面被旋转时该轴暂时只跟随偏移、不跟随旋转。',
 		compare: '原版镜像绘画只能用模型中线的全局/局部对称，无法按任意轴面位置镜像。',
+		toggle: 'community_mirror_paint_axis_plane',
 	},
 	{
 		id: 'macro_library',
@@ -60,6 +62,7 @@ export const COMMUNITY_FEATURES: CommunityFeature[] = [
 		entry: '宏录制面板（工具条「录制」所在的面板）顶部「宏库」列表；导入宏文件或保存宏之后自动出现',
 		summary: '导入/保存过的宏文件列在面板上方，每个条目可展开查看里面的步骤，点名称把该宏载入面板，之后用回放按钮或快捷键重放的就是它；删除按钮只从列表移除。桌面端按文件路径记住，重启软件后自动重新读取，文件被移走或删掉的条目会被略过。',
 		compare: '原版只能显示当前录制出来的步骤，重启后不会记住之前导入过的宏文件。',
+		toggle: 'community_macro_library',
 	},
 	// ── 编辑模式 ─────────────────────────────────────────────
 	{
@@ -70,6 +73,7 @@ export const COMMUNITY_FEATURES: CommunityFeature[] = [
 		entry: '大纲 选中一个组 → 右键 →「创建为智能对象」（创建后组名后显示【智能对象】徽标并有整行强调，右键另有「编辑智能对象」「转为普通组」）',
 		summary: '把组标记为智能对象后，可在独立标签页只编辑组内物体；主工程智能根的实例位移、旋转和缩放留在主工程，不改写源内容，子页可按自身局部坐标做镜像等编辑。主工程与子页共享撤销历史，几何、UV、贴图修改双向同步；普通关闭会合并最后编辑，删除根组或转为普通组会关闭标签且不被旧快照复活。数据始终只存在主工程文件里，智能对象标签不落盘。实例层的位移/缩放只属于本次标记：转为普通组会清空，重新创建为智能对象时从原位、原尺寸开始，不继承上一次的实例变换；移动/缩放智能根时视口 gizmo 跟随实例位置，不会停在创建时的枢轴。',
 		compare: '原版无此功能，组只能在大纲里就地编辑，无法把一部分内容单独拎出来放大编辑。',
+		toggle: 'community_smart_object',
 	},
 	{
 		id: 'negative_outline',
@@ -79,6 +83,7 @@ export const COMMUNITY_FEATURES: CommunityFeature[] = [
 		entry: '菜单栏 编辑 → 添加元素区 → 负尺寸描边（在「添加分组」下方）',
 		summary: '为选中的块、或选中组里的所有块，各轴外扩指定宽度生成法线朝内的壳块。游戏里按反面渲染，形成描边。对话框可选宽度、UV 类型（各自独立/复用同一区域）、UV 大小（每面 1 格/与原面同大小）、UV 排列起点与方式、填充颜色或空颜色、读取删除面、创建选区；生成过程分块异步并显示进度。',
 		compare: '原版没有该功能，只能用负尺寸块手工逐个搭描边。',
+		toggle: 'community_negative_outline',
 	},
 	{
 		id: 'check_overlapping_cubes',
@@ -88,6 +93,7 @@ export const COMMUNITY_FEATURES: CommunityFeature[] = [
 		entry: '大纲或视口 选中方块 → 右键 → 检测完全重叠的方块',
 		summary: '列出位置与尺寸完全相同的方块组，可一键选中它们，或每组保留一个、删除多余的（可撤销）。',
 		compare: '原版只在导出/校验时给出「模型有问题」的提示，无法定位到具体方块。',
+		toggle: 'community_overlap_check',
 	},
 	{
 		id: 'convert_mesh_to_cubes',
@@ -97,6 +103,7 @@ export const COMMUNITY_FEATURES: CommunityFeature[] = [
 		entry: '菜单栏 工具 → 转换为方块',
 		summary: '把选中的网格（Mesh）转成方块：规则盒状网格转成精确的方块，非盒状网格按每个面生成一块平板方块。',
 		compare: '原版只有「转换为网格」这一个方向，没有反向。',
+		toggle: 'community_convert_mesh_to_cubes',
 	},
 	{
 		id: 'convert_resolution',
@@ -106,6 +113,7 @@ export const COMMUNITY_FEATURES: CommunityFeature[] = [
 		entry: '菜单栏 文件 → 分辨率转换',
 		summary: '按倍数缩放贴图分辨率参数、方块位移/尺寸/UV（转为逐面 UV）、组枢轴与动画位移帧，贴图内容不变。例如 ×2 可把 32x 密度的模型转成 16x 密度。',
 		compare: '原版无此功能；自由网格（Mesh）不参与缩放，界面会提示。',
+		toggle: 'community_resolution_convert',
 	},
 	{
 		id: 'outliner_collapse_unfold',
@@ -115,6 +123,7 @@ export const COMMUNITY_FEATURES: CommunityFeature[] = [
 		entry: '大纲 组上 右键 → 折叠所有子分组 / 展开所有子分组',
 		summary: '递归折叠或展开该组及其内部所有嵌套分组，一步到位。',
 		compare: '原版只能逐级点三角手动折叠/展开。',
+		toggle: 'community_group_fold_all',
 	},
 	{
 		id: 'delete_empty_groups',
@@ -124,6 +133,7 @@ export const COMMUNITY_FEATURES: CommunityFeature[] = [
 		entry: '大纲 多选分组 → 右键 → 删除空分组',
 		summary: '一次删除所有选中的、内部没有任何子元素的空分组（可撤销）。',
 		compare: '原版需要逐个选中删除。',
+		toggle: 'community_delete_empty_groups',
 	},
 	{
 		id: 'bulk_rename',
@@ -169,7 +179,8 @@ export const COMMUNITY_FEATURES: CommunityFeature[] = [
 		kind: '修改',
 		entry: '大纲 组行 眼睛图标 / 可见性标记',
 		summary: '隐藏组时子组、子块、定位器等全部后代一起隐藏；显示时一起恢复。',
-		compare: '原版有「只影响直属元素」的分支语义；本版固定级联，并移除了该开关。',
+		compare: '原版只翻转被点组自己的标志（由场景图隐藏整棵子树），后代自己的眼睛状态不变。',
+		toggle: 'community_group_hide_cascade',
 	},
 	{
 		id: 'outliner_lock_cascade',
@@ -179,6 +190,7 @@ export const COMMUNITY_FEATURES: CommunityFeature[] = [
 		entry: '大纲 组行 锁图标（高级标记）；解锁组内某个子组时再点该子组自己的锁图标',
 		summary: '点组的锁会把 locked 标志写进组内当时存在的全部后代（子组、方块、定位器…），于是整组内容都不可选中、不可批量操作。想只放开其中一部分时，单独点那个子组的锁即可解锁它和它的内容——判定只看节点自己的标志，父组仍锁着也不会把它重新盖住。代价：之后新放进锁定组的元素不会被自动上锁，要保护它请单独锁定。',
 		compare: '原版锁定只作用于被点的那一行本身，组内的块仍可选中、移动。',
+		toggle: 'community_group_lock_cascade',
 	},
 	{
 		id: 'toggle_visibility_group',
@@ -188,6 +200,7 @@ export const COMMUNITY_FEATURES: CommunityFeature[] = [
 		entry: '菜单栏 编辑 → 属性 → 可见性（可在 设置 → 快捷键 → 编辑 中给「可见性」绑键）',
 		summary: '对选中的组执行切换可见时，组标志、全部后代与大纲眼睛同步翻转。',
 		compare: '原版该快捷键只对块生效，选中的组没有反应。',
+		toggle: 'community_toggle_visibility_group',
 	},
 	{
 		id: 'collection_isolate',
@@ -197,6 +210,7 @@ export const COMMUNITY_FEATURES: CommunityFeature[] = [
 		entry: '集合面板 → 集合行内的眼镜图标按钮',
 		summary: '只显示该集合的成员，再点一次恢复原可见性；操作可撤销。',
 		compare: '原版集合只是选择预设，没有独显能力。',
+		toggle: 'community_collection_solo',
 	},
 	{
 		id: 'collection_io',
@@ -206,6 +220,7 @@ export const COMMUNITY_FEATURES: CommunityFeature[] = [
 		entry: '集合面板 右键 → 导出集合信息 / 导入集合信息',
 		summary: '把工程内全部集合导出为 JSON，或从 JSON 导入集合；导入时 uuid 冲突会自动重新生成。',
 		compare: '原版集合只存在工程文件里，不能单独交换。',
+		toggle: 'community_collection_io',
 	},
 	{
 		id: 'collection_right_click',
@@ -215,6 +230,7 @@ export const COMMUNITY_FEATURES: CommunityFeature[] = [
 		entry: '集合面板 → 右键（有已选中的分组时）',
 		summary: '右键集合保持大纲中已有的选择，并新增「创建集合」等入口，方便把选中的分组直接收进集合。',
 		compare: '原版右键集合会改变当前选择，导致刚要收进集合的分组丢失选中状态。',
+		toggle: 'community_collection_keep_selection',
 	},
 	{
 		id: 'pixel_grid_rotate',
@@ -224,6 +240,7 @@ export const COMMUNITY_FEATURES: CommunityFeature[] = [
 		entry: '菜单栏 视图 → 像素网格；或 设置 → 像素网格',
 		summary: '打开网格后按方块当前旋转姿态渲染；「旋转归零」后立即复位，不再需要移动方块才刷新。',
 		compare: '原版打开网格后按未旋转姿态绘制，旋转归零后网格错位。',
+		toggle: 'community_pixel_grid_follow_rotation',
 	},
 	{
 		id: 'transform_local_axis_lock',
@@ -233,6 +250,7 @@ export const COMMUNITY_FEATURES: CommunityFeature[] = [
 		entry: '自身变换空间下 右侧变换面板 → 位置行或旋转行的锁定按钮；开启后视口 gizmo 的三轴即为锁定轴的朝向，可直接按轴拖动',
 		summary: '多选对象的自身轴不一致时，可分别让位置或旋转以首个所选方块/组的自身轴为统一参考：位置滑块、旋转滑块与视口 gizmo 拖动都沿该轴生效；两个开关互不影响，关闭后或切到全局/父级空间时保持原行为。套组（父组带旋转）下拖动位置滑块按「沿轴实际距离」换算，读数与移动一一对应；移动父组后再单独移动组内方块，后代坐标与显示保持一致，不会在刷新时回弹。',
 		compare: '原版多选自身轴不一致时会退回全局轴，无法指定一个对象的自身轴作为整组参考。',
+		toggle: 'community_axis_lock_own_transform',
 	},
 	{
 		id: 'vertex_snap',
@@ -274,7 +292,7 @@ export const COMMUNITY_FEATURES: CommunityFeature[] = [
 		entry: '绘画模式 笔刷工具栏 → 镜像绘画 → 勾选「物理镜像（世界空间）」',
 		summary: '按世界空间中的位置与法线判定对称面，方块任意旋转（45° 倍数、多轴旋转）后物理对称的面也能互绘。启用后替代「全局/局部」轴选项。',
 		compare: '原版只有按全局/局部坐标轴的镜像，旋转过的方块会画偏。',
-		toggle: '开关在镜像绘画对话框内（不是设置项）',
+		toggle: 'community_mirror_paint_physical',
 	},
 	{
 		id: 'brush_size_adjust',
@@ -284,7 +302,7 @@ export const COMMUNITY_FEATURES: CommunityFeature[] = [
 		entry: '设置 → 社区版功能 → 绘画 → 笔刷大小调整方式（下拉：Alt + 右键拖动 / Ctrl + 滚轮 / 关闭）；绘画模式里按所选方式操作',
 		summary: '笔刷直径的调整方式合并成一条下拉框，只能启用其中一种：选「Alt + 右键拖动」时按住 Alt 在视口或 UV 编辑器里拖右键（上拖变大、下拖变小，像 PS 一样，拖动期间状态栏实时显示直径、视口显示笔刷轮廓，松手留在画笔上，右键单击不再弹上下文菜单，灵敏度在下一项里可调 1~20）；选「Ctrl + 滚轮」时按住 Ctrl 在 3D 视口里滚动滚轮（一格约 100 deltaY 一步，触控板小增量同样一步，笔刷轮廓同步刷新，只认物理按下的 Ctrl，不按 Ctrl 时滚轮缩放照旧）；选「关闭」时两种都不拦截，Ctrl + 滚轮回到缩放。画笔、橡皮擦与复制画笔都适用；复制画笔的源框、图案模式的铺贴网格与落笔大小都按当前笔刷直径走，调完直径立刻生效。UV 编辑器里 Ctrl + 滚轮始终是缩放贴图预览。',
 		compare: '原版只能拖工具栏的笔刷尺寸滑块或用快捷键逐级加减；社区版早前是两条独立开关，可以同时开启，复制画笔的图案网格还固定在设源时的直径上。',
-		toggle: '设置 → 社区版功能 → 绘画 → 笔刷大小调整方式（默认 Ctrl + 滚轮）',
+		toggle: '设置 → 社区版功能 → 绘画 → 笔刷大小调整方式（默认关闭）',
 	},
 	{
 		id: 'selection_tool_block',
@@ -294,7 +312,7 @@ export const COMMUNITY_FEATURES: CommunityFeature[] = [
 		entry: '绘画模式 笔刷工具栏 → 选区工具 → 侧边菜单最下方「所选块」；在 3D 视图点击方块',
 		summary: '点模型上的任意面，直接把该方块全部面的 UV 覆盖区域选进纹理选区（形状不规则的网格面按占用矩阵逐格映射，不会多选相邻 UV）。按住 Ctrl 继续点击可把其它方块的材质区域追加进选区；按住 Shift 点击则选中该方块所在组内的全部方块。点击空白处清空选区，选区变化可单独撤销。',
 		compare: '原版只能在 2D 贴图里用矩形/椭圆/套索/魔棒/同色这几种方式选区，没法按模型上的方块快速框选它的材质面。',
-		toggle: '开关在选区工具的侧边菜单里（不是设置项）',
+		toggle: 'community_selection_tool_block_mode',
 	},
 	{
 		id: 'paint_uv_display_cap',
@@ -313,6 +331,7 @@ export const COMMUNITY_FEATURES: CommunityFeature[] = [
 		entry: '贴图面板 → 新建贴图… → 勾选「保留当前 UV 大小」',
 		summary: '重新排列 UV 时保留每个面当前的 UV 大小，只改变位置。关闭时按方块面的实际尺寸重新计算 UV 大小（并对齐到整数格）。',
 		compare: '原版没有该选项，重排 UV 时 UV 大小会被重算。',
+		toggle: 'community_texture_generator_keep_uv',
 	},
 	{
 		id: 'create_texture_clear_unreferenced',
@@ -322,6 +341,7 @@ export const COMMUNITY_FEATURES: CommunityFeature[] = [
 		entry: '贴图面板 → 新建贴图… / 贴图右键 → 向模板追加元素… → 勾选「清除未引用的像素」',
 		summary: '从旧贴图里移除已不再被任何面引用的像素（例如删除元素后残留的内容），结果更干净。',
 		compare: '原版会把残留像素一起带进新贴图。',
+		toggle: 'community_texture_generator_clear_unused',
 	},
 	{
 		id: 'append_elements_memory',
@@ -331,6 +351,7 @@ export const COMMUNITY_FEATURES: CommunityFeature[] = [
 		entry: '贴图右键 → 向模板追加元素…',
 		summary: '对话框记住上一次确认的全部参数（箱型 UV、2 的幂、保持多纹理占用、清除未引用的像素、合并多边形、角度阈值、内边距），跨工程、跨启动继承。',
 		compare: '原版每次打开都重置为默认值。',
+		toggle: 'community_texture_generator_remember_options',
 	},
 	{
 		id: 'append_template_texture_preview',
@@ -340,6 +361,7 @@ export const COMMUNITY_FEATURES: CommunityFeature[] = [
 		entry: '贴图右键 → 向模板追加元素… → 目标贴图下拉框右侧',
 		summary: '显示当前目标贴图的 48×48 整体缩略图，切换下拉立即更新；透明背景使用棋盘格，动画贴图显示当前帧，方便区分未重命名的贴图。',
 		compare: '原版没有目标贴图选择，也无法在对话框内核对贴图内容。',
+		toggle: 'community_texture_generator_template_thumb',
 	},
 	{
 		id: 'sequence_frames_texture',
@@ -349,6 +371,7 @@ export const COMMUNITY_FEATURES: CommunityFeature[] = [
 		entry: '菜单栏 文件 → 导入 → 导入序列帧',
 		summary: '把一张序列帧贴图按竖条/横条切成帧，生成嵌套的帧组与方块，可指定单帧尺寸、总帧数、目标贴图与帧的 UV 内容（首帧复制/留空）。',
 		compare: '原版无此功能。',
+		toggle: 'community_sequence_frames_import',
 	},
 	{
 		id: 'sequence_frames_clipboard',
@@ -358,6 +381,7 @@ export const COMMUNITY_FEATURES: CommunityFeature[] = [
 		entry: '菜单栏 文件 → 导入 → 从剪贴板导入序列帧',
 		summary: '直接读取剪贴板中的图像导入为帧组，省去在绘画软件里先存文件的步骤；剪贴板没有图像时会提示。',
 		compare: '原版无此功能。',
+		toggle: 'community_sequence_frames_clipboard',
 	},
 	{
 		id: 'sequence_frames_model',
@@ -367,6 +391,7 @@ export const COMMUNITY_FEATURES: CommunityFeature[] = [
 		entry: '导入序列帧对话框 → 导入模式 → 模型帧（整个模型为一帧）',
 		summary: '以整个模型作为一帧，逐帧克隆成序列帧模型，保留原模型的分组结构；从文件导入 bbmodel 作为帧来源，帧数异常多时会先确认。',
 		compare: '原版无此功能。',
+		toggle: 'community_sequence_frames_model_mode',
 	},
 	{
 		id: 'sequence_frames_single_face',
@@ -376,6 +401,7 @@ export const COMMUNITY_FEATURES: CommunityFeature[] = [
 		entry: '导入序列帧对话框 → 勾选「仅顶面显示序列帧（单面导入）」',
 		summary: '帧块只在顶面显示序列帧内容，其余面使用 1x1 UV，适合平铺展开的帧动画。',
 		compare: '原版无此功能。',
+		toggle: 'community_sequence_frames_single_face',
 	},
 	{
 		id: 'reference_image_crop',
@@ -385,6 +411,7 @@ export const COMMUNITY_FEATURES: CommunityFeature[] = [
 		entry: '参考图悬浮按钮栏 → 裁切（也可在参考图属性对话框里按像素填四边裁切量）',
 		summary: '在参考图上拖裁切框裁掉多余边缘，确认后按裁切结果显示与保存；取消可恢复。',
 		compare: '原版只能整体缩放参考图，不能裁掉多余边缘。',
+		toggle: 'community_reference_crop',
 	},
 	{
 		id: 'reference_image_copy',
@@ -394,6 +421,7 @@ export const COMMUNITY_FEATURES: CommunityFeature[] = [
 		entry: '参考图右键 → 复制；在目标工程右键 → 粘贴，或点参考图模式工具栏的「粘贴」；桌面其他应用可直接使用系统剪贴板粘贴图像',
 		summary: '把参考图及其裁切、尺寸、位置、透明度、层级和启用模式复制到另一个工程或另一个 Blockbench 窗口；桌面端同时把裁切后的图像写入系统剪贴板，可直接粘贴到其他绘图应用。原图不变，可重复粘贴且每次生成独立实例。复制成功后底部弹出「已复制参考图」提示，不用再猜是否点到了。',
 		compare: '原版只能在同一工程调整参考图范围，不能直接按复制/粘贴转移完整配置。',
+		toggle: 'community_reference_copy_across',
 	},
 	{
 		id: 'paint_symmetric_texture',
@@ -403,6 +431,7 @@ export const COMMUNITY_FEATURES: CommunityFeature[] = [
 		entry: '绘画模式 笔刷工具栏 → 对称纹理',
 		summary: '把所选 UV 面下的贴图内容复制到镜像对称的 UV 位置：忘了开镜像绘画时的补救手段，按当前镜像绘画设置计算对称位置。',
 		compare: '原版无此功能，画错一侧只能手动画回来。',
+		toggle: 'community_paint_symmetric_texture',
 	},
 	{
 		id: 'paint_face_mirror_copy',
@@ -412,6 +441,7 @@ export const COMMUNITY_FEATURES: CommunityFeature[] = [
 		entry: '绘画模式 笔刷工具栏 → 面内镜像复制',
 		summary: '把所选 UV 面的一半内容沿面内中线镜像复制到另一半，可选左→右、右→左、上→下、下→上。',
 		compare: '原版无此功能。',
+		toggle: 'community_paint_face_mirror_copy',
 	},
 	{
 		id: 'fill_mode_same_color',
@@ -421,6 +451,7 @@ export const COMMUNITY_FEATURES: CommunityFeature[] = [
 		entry: '绘画模式 笔刷工具栏 → 填充模式 → 同色替换',
 		summary: '油漆桶把命中像素的颜色在目标元素所有面的 UV 区域内全部替换掉；多选方块时对所有选中元素生效，适合整体换色。',
 		compare: '原版只有面/元素/选中元素等填充范围，没有按颜色替换。',
+		toggle: 'community_paint_fill_replace_same',
 	},
 
 	// ── 动画模式 ─────────────────────────────────────────────
@@ -541,6 +572,7 @@ export const COMMUNITY_FEATURES: CommunityFeature[] = [
 		entry: '时间轴 动画器行 右键 → 关闭其他',
 		summary: '折叠除该动画器以外的所有展开行，行很多时快速收敛视图。',
 		compare: '原版没有该右键项。',
+		toggle: 'community_animator_solo_others',
 	},
 	{
 		id: 'delete_unused_animators',
@@ -550,6 +582,7 @@ export const COMMUNITY_FEATURES: CommunityFeature[] = [
 		entry: '菜单栏 动画 → 删除无对应组的帧；或时间轴工具栏同名按钮',
 		summary: '删除当前模型里已不存在对应组的动画器及其全部关键帧（从别的模型复制动画后常见的残留），可撤销。',
 		compare: '原版只能逐行手动删除。',
+		toggle: 'community_delete_unused_animators',
 	},
 	{
 		id: 'playback_params_memory',
@@ -559,6 +592,7 @@ export const COMMUNITY_FEATURES: CommunityFeature[] = [
 		entry: '时间轴 播放速度滑条 / 循环播放开关',
 		summary: '播放速度与循环开关跨工程、跨启动记住上次状态。',
 		compare: '原版每次启动重置为默认值。',
+		toggle: 'community_playback_settings_memory',
 	},
 	{
 		id: 'animation_speed_memory',
@@ -568,6 +602,7 @@ export const COMMUNITY_FEATURES: CommunityFeature[] = [
 		entry: '动画面板 动画右键 → 更改动画速度…',
 		summary: '对话框继承上次的速度与调整吸附；上次是倍速时打开即按该倍速生效，取消则回滚。',
 		compare: '原版每次都从 1× 与默认吸附开始。',
+		toggle: 'community_animation_speed_dialog_memory',
 	},
 	{
 		id: 'custom_molang',
@@ -577,6 +612,7 @@ export const COMMUNITY_FEATURES: CommunityFeature[] = [
 		entry: '高级 molang 面板 工具栏 → 新建项目自定义 Molang',
 		summary: '以 new.名称(参数) = 方法体 定义项目级 molang，在任意 molang 处以 n.名称(参数) 或 new.名称(参数) 调用（输入 n. 即出候选）；执行与导出时展开为普通 molang（参数带括号代入）。定义可维护「功能描述」（显示在面板条目中并作为悬浮提示）、「输入变量」、「输出变量」与「局部变量 (ct.)」：输出变量在调用末尾以 >左值 传入，如 new.split(v.x, >v.a, >v.b)，调用语句结束后写回，故只用于允许 ; 分隔语句的字段；ct.变量 按调用次数展开成独立 temp 变量。定义随 .bbmodel 保存。',
 		compare: '原版没有项目级自定义 molang，只能重复写展开后的表达式。',
+		toggle: 'community_custom_molang',
 	},
 	{
 		id: 'custom_molang_manual',
@@ -586,6 +622,7 @@ export const COMMUNITY_FEATURES: CommunityFeature[] = [
 		entry: '帮助 → Molang 手册；或高级 molang 面板 工具栏 → Molang 手册',
 		summary: '左侧按命名空间分组（查询/数学/上下文/变量/临时变量/关键字/Blockbench 扩展/项目自定义/插件自定义），支持按名称、签名或用法搜索；右侧显示签名、别名、用法与调用示例。官方条目与自动补全同源，用法为官方文档中文整理；项目与插件自定义 Molang 的条目直接读取当前生效的定义。',
 		compare: '原版只能在自动补全里看到名称，没有可搜索的用法手册，也没有自定义 molang 的说明入口。',
+		toggle: 'community_molang_manual',
 	},
 	{
 		id: 'plugin_custom_molang',
@@ -595,6 +632,7 @@ export const COMMUNITY_FEATURES: CommunityFeature[] = [
 		entry: '插件 onload 中调用 Blockbench.registerCustomMolang({name, description, params, outputs, locals, body})',
 		summary: '插件可注册与项目自定义 Molang 同规则的定义：名称忽略大小写唯一、同一份参数/输出/局部变量清洗与展开实现；界面上以锁标记只读展示（不可修改、不可删除），不随工程保存，进入 Molang 手册的「插件自定义 Molang」分组；插件卸载或重载时自动移除，也可调用返回对象的 delete()。',
 		compare: '原版没有可被插件扩展的 molang 定义机制。',
+		toggle: 'community_plugin_custom_molang',
 	},
 	{
 		id: 'custom_variables',
@@ -604,6 +642,7 @@ export const COMMUNITY_FEATURES: CommunityFeature[] = [
 		entry: '高级 molang 面板 → 「自定义 Molang 变量」表；或在任意 molang 变量处右键 → 添加到项目变量；标题行 → 「自动扫描项目变量」',
 		summary: '登记工程里用到的变量名，任意 molang 输入处把它按 variable.名字 高亮（橙色），右击可编辑/删除，忽略大小写去重。每行右侧显示读/写引用数量（v./variable. 前缀，赋值左侧算写），点击计数弹出全部引用位置，点击条目跳转到对应动画属性、关键帧、控制器状态/过渡/粒子脚本、占位符行或自定义 Molang 方法体并聚焦编辑器。「自动扫描项目变量」按同一枚举收集工程内所有 v./variable. 引用，追加到变量表（保留现有条目；列表非空时先确认）。',
 		compare: '原版没有变量登记，输错的变量名不会有高亮提示；也没有引用计数、引用跳转和项目级变量扫描。',
+		toggle: 'community_molang_variable_table',
 	},
 	{
 		id: 'import_animation_variables',
@@ -633,6 +672,7 @@ export const COMMUNITY_FEATURES: CommunityFeature[] = [
 		entry: '动画模式 左侧栏 → 粒子面板',
 		summary: '管理带进工程里的粒子资产：导入粒子 JSON 并嵌入工程、右键更换粒子文件/贴图、重命名、保存回磁盘。',
 		compare: '原版只能对基岩实体工程里已有的粒子做预览，没有工程级的粒子资产列表。',
+		toggle: 'community_particle_panel',
 	},
 	{
 		id: 'sound_panel',
@@ -642,6 +682,7 @@ export const COMMUNITY_FEATURES: CommunityFeature[] = [
 		entry: '动画模式 左侧栏 → 声音面板',
 		summary: '管理带进工程的音频资产：导入音频、更换文件、试听，音频随工程保存。',
 		compare: '原版无此面板。',
+		toggle: 'community_sound_panel',
 	},
 	{
 		id: 'particle_missing_reimport',
@@ -651,6 +692,7 @@ export const COMMUNITY_FEATURES: CommunityFeature[] = [
 		entry: '粒子面板 红色条目 → 点击重新导入',
 		summary: '粒子文件找不到时以红色条目提示，点击即可重新选择文件并自动改指所有引用（同一文件的不同路径写法会合并成一条）。',
 		compare: '原版遇到缺失的粒子文件只在预览里静默失败。',
+		toggle: 'community_missing_particle_reimport',
 	},
 	{
 		id: 'effect_frame_relative_path',
@@ -660,6 +702,7 @@ export const COMMUNITY_FEATURES: CommunityFeature[] = [
 		entry: '动画模式 选中粒子/音频通道的关键帧 → 关键帧面板 → 「文件路径」输入框',
 		summary: '可以直接填写粒子 JSON 或音频文件路径：相对路径按 .bbmodel 所在目录解析（`爆金币.json`、`.\\爆金币.json`、`particles/爆金币.json`），离开输入框后即加载内容并用于预览；填写的写法原样保留，保存时也记为相对引用，工程另存或挪动后仍指向同目录文件。以单个 `\\` 或 `/` 开头的写法（如 `\\爆金币.json`）按盘符根目录的绝对路径处理，不按工程目录解析。工程还没保存时提示先保存。',
 		compare: '原版这一栏不可编辑，只能通过上传按钮选择文件并写入绝对路径。',
+		toggle: 'community_effect_frame_path',
 	},
 	{
 		id: 'ac_canvas_tools',
@@ -669,6 +712,7 @@ export const COMMUNITY_FEATURES: CommunityFeature[] = [
 		entry: '动画控制器 状态画布 → 右上角 缩放至适配（Home）/ 自动布局；状态节点右键 → 添加过渡；连线右键 → 重置曲率',
 		summary: '一键缩放到全部节点、按依赖关系自动排布节点、从状态直接连到目标状态（子菜单可搜索），被拖弯的连线可恢复直线。',
 		compare: '原版画布只能手动拖节点与连线。',
+		toggle: 'community_animator_canvas_tools',
 	},
 	{
 		id: 'ac_keybindings',
@@ -678,7 +722,7 @@ export const COMMUNITY_FEATURES: CommunityFeature[] = [
 		entry: '设置 → 键盘 → 动画 → 移动动画控制器状态节点 / 平移画布 / 框选 / 创建连线 / 调整曲率',
 		summary: '画布的移动、平移、框选、连线、调曲率都能改键；纵向/横向平移与缩放可录入组合键+滚轮（例如把 Shift+滚轮改成上下平移）。',
 		compare: '原版这些操作硬编码且复用 UV 缩放的键位。',
-		toggle: '设置 → 键盘 → 动画（键位项，不是开关）',
+		toggle: 'community_animator_keybindings',
 	},
 	{
 		id: 'merge_animation_into_above',
@@ -688,6 +732,7 @@ export const COMMUNITY_FEATURES: CommunityFeature[] = [
 		entry: '动画列表 某条动画 右键 → 合并到上方动画',
 		summary: '把这条动画合并进列表里它上方那一条：同一时间码上的数值相加（位移/旋转/缩放逐轴相加、Molang 表达式拼接、效果的粒子/音频数据点合并），合并后保留下方那条动画之外的上方动画，下方这条被删除；可撤销。最上方那条没有上方动画时菜单项不出现。',
 		compare: '原版只有「合并动画…」对话框，需要在对话框里自己挑目标动画，无法一键合并到列表上方那条。',
+		toggle: 'community_merge_into_animation_above',
 	},
 
 	// ── UI界面 ───────────────────────────────────────────────
@@ -719,6 +764,7 @@ export const COMMUNITY_FEATURES: CommunityFeature[] = [
 		entry: '菜单栏 帮助 → 社区版问题反馈 / 社区版功能 / 社区版更新日志',
 		summary: '反馈问卷、本手册与软件内更新日志都收在帮助菜单，不用再去群里翻链接。',
 		compare: '原版帮助菜单只有官方链接。',
+		toggle: 'community_help_menu_entry',
 	},
 	{
 		id: 'macro_recording',
@@ -728,6 +774,7 @@ export const COMMUNITY_FEATURES: CommunityFeature[] = [
 		entry: '菜单栏 视图 → 面板 → 勾选「宏录制」（面板默认隐藏，出现在侧栏），面板工具条上有录制/重放/停止/批量/保存/载入/撤销面板操作/清空按钮',
 		summary: '录下界面上的一串操作，一键对当前模型重放，也能批量对文件夹里的模型重放：\n1. 录制：点录制按钮后正常操作即可——菜单、工具栏按钮、面板按钮、模式切换都会记成步骤，动作弹出的对话框会连参数一起记住（含没有表单的组件式对话框）。\n2. 重放：按顺序执行，带对话框的步骤自动填回录制时的参数并确认；每步都等真正做完（对话框关闭、撤销事务结束、贴图生成结束）再走下一步。录制时的组/元素选中项按名字重建，当前模型里不存在同名节点时跳过该步并在面板日志写明；纹理面板里删贴图记成「删除纹理」步骤，回放时按名字删，本轮回放新建的贴图不会被删。\n3. 导出与截屏：记下实际落盘路径，路径里可用 ${name}（模型名）与 ${file}（模型文件路径）占位，批量处理时按每个模型替换成不同文件名；GIF 录制连帧数与耗时一起记，回放自动录同样长度。\n4. 批量：选一个文件夹，逐个打开其中的 .bbmodel 重放同一套宏，适合批量修改一堆模型（如一键建贴图、截屏、调色、缩放、镜像组、导出、格式转换）；批量重放仅桌面版可用。\n5. 宏可以保存成 .bbmacro 文件再载入；面板里删除/移动/清空/载入步骤都能用「撤销面板操作」撤回（不影响模型撤销历史）；回放可随时点「停止」，当前步骤结束后退出，面板与工具栏状态自动复位。',
 		compare: '原版无此功能，重复性的批量操作只能逐个模型手动做；原版也没有「把一串界面操作存成文件再对另一批模型重放」的入口。',
+		toggle: 'community_macro_recorder',
 	},
 	{
 		id: 'preview_scene_offline_cache',
@@ -737,6 +784,7 @@ export const COMMUNITY_FEATURES: CommunityFeature[] = [
 		entry: '菜单栏 视图 → 预览场景 → Minecraft / 写实场景',
 		summary: '在线场景第一次选中时，把配置、模型贴图和六面天空盒保存到本地缓存；之后重新打开软件再选同一场景会直接使用缓存，不再从网络下载，断网也能显示。未缓存的场景在断网时仍会提示加载失败，恢复网络后可重新选择。',
 		compare: '原版每次重新打开软件后都要从 CDN 重新下载场景资源，断网时无法使用此前打开过的场景。',
+		toggle: 'community_preview_scene_cache',
 	},
 	{
 		id: 'update_hot_payload',
@@ -746,6 +794,7 @@ export const COMMUNITY_FEATURES: CommunityFeature[] = [
 		entry: '菜单栏 帮助 → 检查更新；检测到新版本时标题栏右侧也会出现「更新到 x.y.z」按钮',
 		summary: '从 GitHub Releases 下载载荷热更新，下载中断自动重试、校验文件哈希，失败时给出具体原因（网络/校验/解压）；有未保存的修改时先提示备份再重载。',
 		compare: '原版下载不走系统代理、失败只有笼统提示，且没有标题栏更新入口。',
+		toggle: 'community_update_checker',
 	},
 	{
 		id: 'dialog_scroll_memory',
@@ -755,6 +804,7 @@ export const COMMUNITY_FEATURES: CommunityFeature[] = [
 		entry: '设置窗口、快捷键设置窗口、帮助 → 社区版功能（手册）、帮助 → Molang 手册：滚动后右上角出现圆形「回到顶部」按钮',
 		summary: '四个可滚动页面分别记住上次滚到的位置，并按分页各自记录（设置的每个分类、快捷键的每个分组、手册的每条功能与左右两列都独立记忆）：切走再切回、关掉再打开都会回到原处；点击右上角按钮平滑回到顶部。社区版功能手册与 Molang 手册还会记住上次点开的条目，重开时直接回到那一条（Molang 手册条目上次的定义可能来自已卸载插件，失效时回到总览）。位置只存在内存里，软件重启后自然清零。搜索过滤时内容已重建，会先回到顶部，清空搜索后回到过滤前的位置。',
 		compare: '原版只记住上次打开的是哪个设置分类，滚到哪里、上次看的是哪一条都不会记录，也没有回到顶部的按钮。',
+		toggle: 'community_scroll_memory',
 	},
 	{
 		id: 'title_brand',
@@ -764,6 +814,7 @@ export const COMMUNITY_FEATURES: CommunityFeature[] = [
 		entry: '标题栏 Logo 与名称、关于窗口、窗口图标',
 		summary: '标题栏换成无边框纯白剪影 + 镂空阴影的社区版 Logo 与文字；热更新时同步更新窗口图标。',
 		compare: '原版显示官方 Blockbench 名称与图标。',
+		toggle: 'community_branding',
 	},
 
 	// ── 工具栏 ───────────────────────────────────────────────
@@ -775,6 +826,7 @@ export const COMMUNITY_FEATURES: CommunityFeature[] = [
 		entry: '自定义工具栏 → 「旋转 X/Y/Z 轴 90°」六个按钮（选中组或块时）',
 		summary: '旋转含「自带旋转角的子组」的组时，子组的枢轴与旋转值会随整体刚性转动，结果与固定世界位置一致，且不会给组引入新的旋转值。',
 		compare: '原版只旋转方块/网格的坐标与旋转值，组一级原地不动，结果会错位。',
+		toggle: 'community_rotate90_nested_group',
 	},
 	{
 		id: 'rotate_90_space',
@@ -784,6 +836,7 @@ export const COMMUNITY_FEATURES: CommunityFeature[] = [
 		entry: '旋转工具选项栏的「旋转空间」（全局 / 父级 / 自身）→ 对「旋转 X/Y/Z 轴 90°」六个按钮生效',
 		summary: '六个「旋转 90°」按钮按旋转空间决定旋转轴朝向：全局用世界轴，父级用对象上一级（所在组）的朝向，自身用对象自己的朝向。坐标系直角对齐时结果烘焙进方块坐标、不引入旋转值；所在组带任意角度、坐标无法表达时改用旋转值表达（自身=内旋、父级=外旋）。',
 		compare: '原版这六个按钮永远按世界轴旋转，与旋转空间选项无关。',
+		toggle: 'community_rotate90_coordinate_space',
 	},
 	{
 		id: 'fixed_world_position',
@@ -793,6 +846,7 @@ export const COMMUNITY_FEATURES: CommunityFeature[] = [
 		entry: '元素面板 → 「旋转」工具条 → 固定世界位置按钮（骨骼格式、选中组时出现）',
 		summary: '打开后旋转组时，内部块/组的世界位置保持不变（旋转值相应变化），便于在原地拧架子。受单轴旋转限制无法吸收逆旋转的方块会保持原状并给出提示。',
 		compare: '原版没有该开关，旋转组必然带着子块一起转。',
+		toggle: 'community_fixed_world_position',
 	},
 	{
 		id: 'uv_lock_size',
@@ -802,6 +856,7 @@ export const COMMUNITY_FEATURES: CommunityFeature[] = [
 		entry: 'UV 编辑器 底部滑块栏 → 锁按钮（编辑模式，选中带 UV 的元素时出现）；逐面开关见 UV 编辑器 面属性 → UV 锁定',
 		summary: '锁定后新建/追加贴图（重排 UV）不会改变选中元素的 UV 大小范围与位置，方便按原贴图密度重排。',
 		compare: '原版没有 UV 锁定概念，重排 UV 时大小会被重算。',
+		toggle: 'community_uv_lock_size',
 	},
 	{
 		id: 'negative_outline_button',

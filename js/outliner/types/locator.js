@@ -146,6 +146,11 @@ new NodePreviewController(Locator, {
 		this.dispatchEvent('update_selection', {element});
 	},
 	updateWindowSize(element) {
+		// 反馈#399：切标签页的过渡帧里 Preview.selected 可能已经没有连着的画布（Preview.delete()
+		// 在找不到已连接预览时会把它置空），此时读 camera.fov 会抛 TypeError。异常会从
+		// Project.unselect() 里的 Mode.unselect()/updateAllPositions 一路抛出去，后面的
+		// Format/Project 清空与目标工程激活全被跳过，界面就停在半切换状态（看起来卡住）。
+		if (!Preview.selected || !Preview.selected.camera || !element.mesh || !element.mesh.sprite) return;
 		let size = 0.4 * Preview.selected.camera.fov / Preview.selected.height;
 		element.mesh.sprite.scale.set(size, size, size);
 	}

@@ -9,7 +9,11 @@ BARS.defineActions(() => {
 		click: function () {
 			const data = {
 				isApp,
-				version_label: Blockbench.version
+				version_label: Blockbench.version,
+				// 社区版开关 community_branding（默认关闭）在关于对话框里的镜像字段：
+				// 关闭时下面的 COMMUNITY EDITION 段落不渲染（打开中的对话框由 setup_settings.js 的
+				// applyCommunityBranding() 改这个字段并 $forceUpdate 即刻刷新）。
+				community_branding: !!Settings.get('community_branding'),
 			};
 			jQuery.ajax({
 				url: 'https://api.github.com/repos/JannisX11/blockbench/releases/latest',
@@ -88,6 +92,8 @@ BARS.defineActions(() => {
 							<p style="color: var(--color-subtle_text);">A free and open-source low-poly model editor. To make 3D art easy and accessible for everyone.
 								For all who enjoy stylized 3D art. For game developers, students, content creators, and for the Minecraft community.</p>
 
+							<!-- 社区版开关 community_branding（默认关闭）：关闭时整段社区版信息不渲染 -->
+							<template v-if="community_branding">
 							<h4>COMMUNITY EDITION</h4>
 							<p>社区版由 TT432 制作并维护</p>
 							<p class="community_description" style="color: var(--color-subtle_text);">此版本基于官方开源的 Blockbench 制作，在官方版本之上追加社区功能、问题修复与中文文案，
@@ -102,6 +108,8 @@ BARS.defineActions(() => {
 									<label>爱发电</label>
 								</a>
 							</div>
+
+							</template>
 
 							<h4>SPECIAL THANKS TO</h4>
 							<ul class="multi_column_list special_thanks_mentions">

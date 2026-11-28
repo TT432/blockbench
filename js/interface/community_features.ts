@@ -3,8 +3,9 @@
 // 入口指引、功能说明、与原版 Blockbench 的差异、以及设置里的开关位置。
 // 内容数据维护在同目录的 community_features_data.ts。
 import { Interface } from "./interface";
-import { ScrollMemory } from "./scroll_memory";
+import { ScrollMemory, scrollMemoryEnabled } from "./scroll_memory";
 import { COMMUNITY_FEATURES, COMMUNITY_FEATURE_AREAS, CommunityFeature, CommunityFeatureArea } from "./community_features_data";
+import { settings } from "./settings";
 
 /** 手册里的当前选择（总览 / 某个区域 / 某条功能） */
 interface ManualSelection {
@@ -160,6 +161,13 @@ const MANUAL_CSS = `
 .cf_muted {
 	color: var(--color-subtle_text);
 }
+/* 数据里写的设置 id 找不到对应设置项时的标记（拼写错误/设置已删除，见 resolveToggleDisplay） */
+.cf_missing_note {
+	margin-left: 4px;
+	font-family: var(--font-code, monospace);
+	font-size: 11.5px;
+	color: #e08a3c;
+}
 .cf_area_body h3 {
 	margin: 0 0 10px;
 	font-size: 16px;
@@ -198,11 +206,48 @@ function ensureManualCSS() {
 	document.head.append(Interface.createElement('style', {id: 'community_features_css'}, MANUAL_CSS));
 }
 
+/* 手册「设置开关」一栏的兼容解析。
+ * 本轮给功能补开关时，数据里统一写的是裸设置 id（community_xxx，见 community_features_data.ts），
+ * 直接显示会把机器标识摆到用户面前；这里统一在渲染层解析，不动数据：
+ * - 值是已注册的设置 id（settings[value] 存在）→「设置 → 社区版功能 → <设置项名称>」（名称取 settings[id].name，已本地化）；
+ * - 值是 id 形状但设置不存在（拼写错误/已删除）→ 回退显示原值 + 控制台 warn（同一个 id 只 warn 一次），让问题暴露而不是静默展示 id；
+ * - 其余取值（既有的自然语言路径文本，含中文/空格/箭头）原样显示。 */
+const TOGGLE_ID_PATTERN = /^[a-z0-9_]+$/i;
+const MISSING_TOGGLE_WARNED = new Set<string>();
+interface ToggleDisplay {
+	/** none = 无开关；setting = 命中已注册设置项；missing = id 形状但设置不存在；text = 数据里本来就是自然语言文本 */
+	state: 'none' | 'setting' | 'missing' | 'text'
+	text: string
+}
+function resolveToggleDisplay(feature: CommunityFeature): ToggleDisplay {
+	let value = (feature.toggle ?? '').trim();
+	if (!value) return {state: 'none', text: ''};
+	if (TOGGLE_ID_PATTERN.test(value)) {
+		let setting = settings[value];
+		if (setting) {
+			return {
+				state: 'setting',
+				text: `${tl('dialog.settings.settings')} → ${tl('settings.category.community')} → ${setting.name}`,
+			};
+		}
+		if (!MISSING_TOGGLE_WARNED.has(value)) {
+			MISSING_TOGGLE_WARNED.add(value);
+			console.warn(`[community_features] 手册条目「${feature.name}」的 toggle 指向的设置 id「${value}」不存在（拼写错误或设置已删除），已回退显示原值。`);
+		}
+		return {state: 'missing', text: value};
+	}
+	return {state: 'text', text: value};
+}
+
 BARS.defineActions(() => {
 	new Action('community_features', {
 		icon: 'menu_book',
 		category: 'blockbench',
+		// 社区版开关 community_help_menu_entry 默认关闭：帮助菜单里的社区版入口（含本手册）随之隐藏
+		condition: () => Settings.get('community_help_menu_entry'),
 		click() {
+			// 首行守卫：condition 之外（命令面板/插件调用等旁路）直接调用也不生效
+			if (!Settings.get('community_help_menu_entry')) return;
 			ensureManualCSS();
 			let features = COMMUNITY_FEATURES;
 			new Dialog({
@@ -214,7 +259,10 @@ BARS.defineActions(() => {
 					data() {
 						return {
 							query: '',
-							selection: {...last_selection} as {kind: string, area: string, id: string},
+							// 社区版开关 community_scroll_memory：关闭时不恢复上次点开的条目
+							selection: (scrollMemoryEnabled()
+								? {...last_selection}
+								: {kind: 'overview', area: '', id: ''}) as {kind: string, area: string, id: string},
 						}
 					},
 					computed: {
@@ -237,6 +285,10 @@ BARS.defineActions(() => {
 						},
 						current_area(): {area: CommunityFeatureArea, features: CommunityFeature[]} | undefined {
 							return this.groups.find(group => group.area == this.selection.area);
+						},
+						/** 「设置开关」一栏的显示内容：裸设置 id 解析成「设置 → 社区版功能 → 名称」 */
+						current_toggle(): ToggleDisplay {
+							return this.current_feature ? resolveToggleDisplay(this.current_feature) : {state: 'none', text: ''};
 						},
 						total_count(): number {
 							return features.length;
@@ -278,7 +330,8 @@ BARS.defineActions(() => {
 							// 反馈#235：切走前记下当前选择的滚动位置，切完恢复目标选择的位置
 							this.scroll_memory.save();
 							// 反馈#238：同时记住这次点开的条目，下次打开手册直接回到这里
-							last_selection = {...selection};
+							// 社区版开关 community_scroll_memory 关闭时不记「上次的条目」（重开回到总览）
+							if (scrollMemoryEnabled()) last_selection = {...selection};
 							this.selection = selection;
 							this.$nextTick(() => this.scroll_memory.restore());
 						},
@@ -356,8 +409,8 @@ BARS.defineActions(() => {
 										<p>{{ current_feature.compare }}</p>
 									</template>
 									<h4 class="cf_section_title">${ tl('community_features.toggle') }</h4>
-									<p v-if="!current_feature.toggle" class="cf_muted">${ tl('community_features.toggle.none.desc') }</p>
-									<p v-else class="cf_entry">{{ current_feature.toggle }}</p>
+									<p v-if="current_toggle.state == 'none'" class="cf_muted">${ tl('community_features.toggle.none.desc') }</p>
+									<p v-else class="cf_entry cf_toggle">{{ current_toggle.text }}<span v-if="current_toggle.state == 'missing'" class="cf_missing_note">${ tl('community_features.toggle.missing') }</span></p>
 								</div>
 							</div>
 							</div>

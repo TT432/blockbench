@@ -581,7 +581,7 @@ export function moveOutlinerSelectionTo(item, target, order = 0, options = {}) {
 	// 等价于始终勾选「调整位置」，写入的是补偿后的局部值，世界矩阵不变，
 	// 因此不会再弹 amend 面板（只有世界真的变了才需要那个勾选）。
 	let adjust_position = !!options.adjust_position
-		|| (Modes.edit && !!BarItems.fixed_world_position?.value);
+		|| (Modes.edit && Settings.get('community_fixed_world_position') && !!BarItems.fixed_world_position?.value);
 	if (duplicate) {
 		Undo.initEdit({elements: [], groups: [], outliner: true, selection: true}, options.amended);
 		Outliner.selected.empty();
@@ -857,8 +857,12 @@ function lockedEditable(key) {
 export function toggleElementProperty(key) {
 	// 反馈#167：Outliner.selected 只含元素，组在 Group.multi_selected 中；
 	// 只统计元素会让快捷键「切换可见」对组不生效（组自身标志不变、大纲眼睛不翻转）。
+	// 社区版开关 community_toggle_visibility_group（默认关）：关闭时恢复原版语义——
+	// 该快捷键只作用于元素，选中的组不参与（组自身可见性仍走大纲眼睛）。
 	let nodes = Outliner.selected.slice();
-	Group.multi_selected.forEach(group => { if (!nodes.includes(group)) nodes.push(group); });
+	if (Settings.get('community_toggle_visibility_group')) {
+		Group.multi_selected.forEach(group => { if (!nodes.includes(group)) nodes.push(group); });
+	}
 	// 反馈#254：锁定节点（自身或祖先组锁定）不受批量属性切换影响。
 	// key = 'locked' 例外：否则锁定后无法再从工具栏解锁。
 	let affected = nodes.filter(element => element[key] != undefined && (!element.isEffectivelyLocked() || lockedEditable(key)));
@@ -871,7 +875,9 @@ export function toggleElementProperty(key) {
 	}
 	// 反馈#154：可见性开关作用到组时必须级联到全部后代（与大纲眼睛开关语义一致），
 	// 否则只翻转组自身标志，子组/子块/定位器仍然显示。
-	if (key === 'visibility') {
+	// 社区版开关 community_group_hide_cascade（默认关）：关闭时不做级联，只改选中节点自己的标志
+	// （组自身标志经 group.js updateVisibility 隐藏其整棵子树＝原版语义）。
+	if (key === 'visibility' && Settings.get('community_group_hide_cascade')) {
 		let descendants = [];
 		affected.forEach(element => {
 			if (!(element instanceof Group)) return;
@@ -1723,10 +1729,18 @@ Interface.definePanels(function() {
 								
 							} else if (!affected.includes(node) && (!node.isEffectivelyLocked() || lockedEditable(key))) {
 								let new_affected = [node];
+								// 社区版开关（默认关闭，两者互不影响）：
+								// community_group_hide_cascade → 眼睛级联隐藏后代；community_group_lock_cascade → 锁级联写入后代。
+								// 关闭时只改被点这一行的标志（原版语义：组自身标志仍经场景图隐藏/锁定整棵子树）。
+								let cascade_allowed = key === 'visibility'
+									? !!Settings.get('community_group_hide_cascade')
+									: key === 'locked'
+										? !!Settings.get('community_group_lock_cascade')
+										: true;
 								if (node.forEachChild) {
 									// 反馈#154：隐藏组必须把全部后代（子组/子块/定位器/骨骼标记…）一并隐藏，
 									// 与上游一致级联改写后代标志（后代仍可再单独打开）。
-									if (toggle_config.change_children != false) {
+									if (toggle_config.change_children != false && cascade_allowed) {
 										node.forEachChild(node => {
 											// 反馈#254：锁定后代不随组级联改写标志。
 											// 反馈#260：锁定键必须例外——锁定组时会把 locked 写进全部后代，

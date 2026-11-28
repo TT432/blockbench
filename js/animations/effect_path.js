@@ -17,6 +17,19 @@ export function getEffectPathBase() {
 	return path ? PathModule.dirname(path) : '';
 }
 
+/**
+ * 社区版开关 community_effect_frame_path：关键帧面板「文件路径」输入是否支持直接填路径。
+ * 关闭时（默认）该输入按普通文本处理，见 keyframe.js 的 applyFileRef()。
+ *
+ * 注意边界：开关只门控**输入侧**（用户新填写的写法要不要按工程目录解析并加载）。
+ * 下面 resolveEffectPath/effectLookupRef 的解析始终开启，因为 bbmodel.js 读工程时、
+ * effect_assets.js 匹配资产时都要靠它把已存的相对引用还原成真实路径——若这里跟着开关关掉，
+ * 默认关闭状态下打开带相对引用的工程会让粒子/音频全部变成缺失，等于破坏已打开工程的数据。
+ */
+export function isEffectFramePathInputEnabled() {
+	return typeof Settings != 'undefined' && !!Settings.get('community_effect_frame_path');
+}
+
 // 是否为绝对路径（按操作系统语义，与 PathModule.isAbsolute 一致）
 export function isEffectPathAbsolute(ref) {
 	return typeof ref == 'string' && PathModule.isAbsolute(ref);

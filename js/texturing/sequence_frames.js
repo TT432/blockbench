@@ -1,4 +1,8 @@
 import { Filesystem } from "../file_system";
+// 从剪贴板导入序列帧要用 Electron 的 clipboard（readClipboardImage）；此前漏了这一行，
+// 桌面端点「从剪贴板导入序列帧」直接抛 ReferenceError: clipboard is not defined。
+// 与同目录 painter.js / texture_flipbook.js 的引入方式一致。
+import { clipboard } from "../native_apis";
 
 // 反馈 #92/#94：序列帧导入
 // 从序列帧贴图（竖条/横条，文件或剪贴板）或多方块模型生成嵌套帧组结构：
@@ -125,6 +129,9 @@ function importStripFrames(form, source) {
 	let fh = Math.round(form.frame_height);
 	let count = Math.round(form.frame_count);
 	let base_name = (form.group_name || '').trim() || 'frames';
+	// 社区版开关 community_sequence_frames_single_face（默认关闭）：关闭时对话框里不出现该勾选项，
+	// 这里再把残留勾选归一为 false（底面回到镜像 UV，即原版行为）。
+	let single_face = !!form.single_face && !!Settings.get('community_sequence_frames_single_face');
 
 	if (!(fw > 0) || !(fh > 0) || !(count > 0)) {
 		Blockbench.showQuickMessage(tl('message.sequence_frames.invalid_frames'));
@@ -258,7 +265,7 @@ function importStripFrames(form, source) {
 		let blank_face = () => ({uv: [blank_x, blank_y, blank_x + 1, blank_y + 1], texture});
 		let faces = {
 			up:		{uv: [x, y, x + fw_uv, y + fh_uv], texture},
-			down:	form.single_face ? blank_face() : {uv: [x + fw_uv, y, x, y + fh_uv], texture},
+			down:	single_face ? blank_face() : {uv: [x + fw_uv, y, x, y + fh_uv], texture},
 			north:	blank_face(),
 			south:	blank_face(),
 			east:	blank_face(),
@@ -359,6 +366,8 @@ function extractFacePixels(face_info, source_textures) {
 // 组名逐帧加 -1/-2/… 后缀）；原模型的 UV 布局视为一个不可变整体逐帧平铺排开，
 // 方便绘画模式框选某一帧的全部 UV 做整体调整
 function importModelFrames(form, model, source_textures) {
+	// 社区版开关 community_sequence_frames_model_mode（默认关闭）：关闭时模型帧模式整体不生效
+	if (!Settings.get('community_sequence_frames_model_mode')) return;
 	let elements = (model.elements || []).filter(el => (!el.type || el.type == 'cube') && el.from && el.to);
 	if (!elements.length) {
 		Blockbench.showQuickMessage(tl('message.sequence_frames.no_cubes'));
@@ -623,6 +632,8 @@ function importModelFrames(form, model, source_textures) {
 }
 
 function prepareModelImport(form, model) {
+	// 社区版开关 community_sequence_frames_model_mode（默认关闭）：关闭时不读模型的贴图像素
+	if (!Settings.get('community_sequence_frames_model_mode')) return;
 	let sources = (model.textures || []).filter(t => t && typeof t.source == 'string' && t.source.startsWith('data:'));
 	Promise.all(sources.map(t => {
 		return loadImage(t.source).then(img => {
@@ -642,6 +653,9 @@ function prepareModelImport(form, model) {
 }
 
 function runModelImport(form, preset_model) {
+	// 社区版开关 community_sequence_frames_model_mode（默认关闭）：关闭时对话框里没有「模型帧」可选，
+	// 这里再挡一次残留的 form.mode == 'model'（导入对话框记住旧值、插件直接调 runModelImport 等）。
+	if (!Settings.get('community_sequence_frames_model_mode')) return;
 	if (preset_model) {
 		prepareModelImport(form, preset_model);
 		return;
@@ -676,7 +690,18 @@ let current_dialog = null;
 function openDialog(source) {
 	if (current_dialog && current_dialog.object) current_dialog.object.remove();
 	let img = source ? source.image : null;
-	let preset_model = source ? source.preset_model : null;
+	// 社区版开关 community_sequence_frames_model_mode（默认关闭）：关闭时不支持「整个模型为一帧」，
+	// 预置的 bbmodel 来源（来自菜单栏导入 .bbmodel）直接丢弃，避免弹出一个没有任何可用模式的空对话框。
+	let model_mode = !!Settings.get('community_sequence_frames_model_mode');
+	let preset_model = (source && model_mode) ? source.preset_model : null;
+	if (!img && !preset_model) {
+		Blockbench.showQuickMessage(tl('message.sequence_frames.model_mode_disabled'));
+		return;
+	}
+	let mode_options = {
+		strip: 'dialog.sequence_frames.mode.strip',
+	};
+	if (model_mode) mode_options.model = 'dialog.sequence_frames.mode.model';
 
 	let texture_options = {new: 'dialog.sequence_frames.texture.new'};
 	Texture.all.forEach(t => {
@@ -700,12 +725,10 @@ function openDialog(source) {
 			mode: {
 				label: 'dialog.sequence_frames.mode',
 				type: 'inline_select',
-				options: {
-					strip: 'dialog.sequence_frames.mode.strip',
-					model: 'dialog.sequence_frames.mode.model',
-				},
+				options: mode_options,
 				value: preset_model ? 'model' : 'strip',
-				condition: () => !preset_model || !!img,
+				// 模型帧模式关闭时整行「导入模式」都不出现（只剩一种模式，没有可选项）
+				condition: () => model_mode && (!preset_model || !!img),
 			},
 			direction: {
 				label: 'dialog.sequence_frames.direction',
@@ -742,7 +765,8 @@ function openDialog(source) {
 				label: 'dialog.sequence_frames.single_face',
 				type: 'checkbox',
 				value: false,
-				condition: (form) => form.mode == 'strip' && !!img,
+				// 社区版开关 community_sequence_frames_single_face（默认关闭）：关闭时该勾选项不出现
+				condition: (form) => form.mode == 'strip' && !!img && !!Settings.get('community_sequence_frames_single_face'),
 			},
 			model_source: {
 				label: 'dialog.sequence_frames.model_source',
@@ -833,11 +857,15 @@ function readClipboardImage(callback) {
 
 BARS.defineActions(function() {
 	let condition = () => (Project && Format.edit_mode !== false && (!Project.box_uv || Format.optional_box_uv));
+	// 社区版开关 community_sequence_frames_import（默认关闭）：关闭时菜单栏 文件 → 导入 里
+	// 不出现「导入序列帧」，执行函数首行再挡一次（快捷键/命令面板等旁路入口也不生效）。
+	let sequence_import_condition = () => condition() && !!Settings.get('community_sequence_frames_import');
 	new Action('import_sequence_frames', {
 		icon: 'movie',
 		category: 'file',
-		condition,
+		condition: sequence_import_condition,
 		click() {
+			if (!Settings.get('community_sequence_frames_import')) return;
 			Blockbench.import({
 				resource_id: 'texture',
 				readtype: (file) => (typeof file == 'string' && file.endsWith('.bbmodel')) ? 'text' : 'image',
@@ -863,8 +891,11 @@ BARS.defineActions(function() {
 	new Action('import_sequence_frames_clipboard', {
 		icon: 'content_paste',
 		category: 'file',
-		condition,
+		// 社区版开关 community_sequence_frames_clipboard（默认关闭）：关闭时菜单栏 文件 → 导入 里
+		// 不出现「从剪贴板导入序列帧」，执行函数首行再挡一次（旁路入口也不生效）。
+		condition: () => condition() && !!Settings.get('community_sequence_frames_clipboard'),
 		click() {
+			if (!Settings.get('community_sequence_frames_clipboard')) return;
 			readClipboardImage(data_url => {
 				loadImage(data_url).then(img => {
 					openDialog({image: img, data_url});

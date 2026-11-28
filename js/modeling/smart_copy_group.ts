@@ -102,7 +102,6 @@ function preRootOrigin(group: Group): number[] {
 /**
  * 节点在某一轴上的内容坐标区间（升序），供「镜像轴 vs 纯平移轴」判定用。
  * 只覆盖有明确几何区间的节点：Cube 等的 from/to、骨骼/定位器等的 position。
- * 组节点（只有 origin/rotation）和网格类返回 undefined —— 这些保持历史判定，不受本判定影响。
  */
 function nodeContentRange(node: OutlinerNode, axis: number): [number, number] | undefined {
 	let any = node as any;
@@ -113,6 +112,23 @@ function nodeContentRange(node: OutlinerNode, axis: number): [number, number] | 
 	let position = any.position;
 	if (Array.isArray(position) && isFinite(position[axis])) {
 		return [position[axis], position[axis]];
+	}
+	// 反馈#393 第三次复报：组节点自身只有 origin/rotation，没有几何区间——早前这里直接返回
+	// undefined，「内容区间未知」于是被 contentMirrorsOnAxis 当成「像镜像关系」，凡是两侧
+	// 成员根分得开的轴都成了镜像轴。断开组属性链接后把一侧整体挪开（纯平移）再编辑组内的
+	// 子组时，Z 也被算成镜像轴，det 由 -1 翻成 +1，对侧子组的旋转 Y 分量被整体取反
+	// （实测：源 [0,30,20] → 对侧 [0,30,-20]，正确值是 [0,-30,-20]）。
+	// 组的「内容」就是它所在子树的几何包络，下探取各子孙区间的并集。
+	if (node instanceof Group) {
+		let range: [number, number] | undefined;
+		for (let child of node.children) {
+			let child_range = nodeContentRange(child, axis);
+			if (!child_range) continue;
+			range = range
+				? [Math.min(range[0], child_range[0]), Math.max(range[1], child_range[1])]
+				: child_range;
+		}
+		return range;
 	}
 	return;
 }
@@ -166,6 +182,16 @@ interface MirrorSpec {
 	axes: number[]
 }
 
+/**
+ * 反馈#393 第三次复报：组的「编辑前变换」快照（origin/rotation/scale）。
+ * 与 `SmartCopyGroup.pre_group_transforms` 的条目同构，供镜像换算时取对侧的自身旧值与源增量。
+ */
+interface GroupTransformSnapshot {
+	origin?: number[]
+	rotation?: number[]
+	scale?: number[]
+}
+
 function pairMirror(source_node: OutlinerNode, target_node: OutlinerNode | 'root'): MirrorSpec {
 	let source_root = memberRootOf(source_node);
 	let target_root = target_node instanceof OutlinerNode ? memberRootOf(target_node) : undefined;
@@ -199,7 +225,6 @@ function membersOf(id: UUID): Group[] {
 	if (!id) return [];
 	return Group.all.filter(group => linkId(group) === id);
 }
-
 /** 节点所属成员：最近的带链接 id 的祖先组（含自身） */
 function memberRootOf(node: OutlinerNode): Group | undefined {
 	let current: OutlinerNode | 'root' = node;
@@ -283,20 +308,39 @@ function placeAtIndex(node: OutlinerNode, parent: Group, index: number) {
 	node.addTo(parent, Math.max(0, Math.min(index, parent.children.length)));
 }
 
-function mirrorGroupTransform(source: Group, counterpart: Group, mirror: MirrorSpec) {
+function mirrorGroupTransform(source: Group, counterpart: Group, mirror: MirrorSpec,
+	before?: {own?: GroupTransformSnapshot, source?: GroupTransformSnapshot}) {
 	// 逐轴按镜像关系换算（反馈#305 后续③）：镜像轴绕中轴取反，非镜像轴原样沿用源值。
 	// 旋转是轴向量：绕 S 集合镜像后 r_i = det(S)·sign_i·r_i——单轴镜像时等价于
 	// 「该轴保留、另两轴取反」（与 Cube.flip 同一约定），双轴镜像时两轴取反、第三轴保留。
 	let det = mirror.signs[0] * mirror.signs[1] * mirror.signs[2];
 	for (let i = 0; i < 3; i++) {
-		counterpart.origin[i] = mirror.signs[i] === -1 ? 2 * mirror.centers[i] - source.origin[i] : source.origin[i];
-		counterpart.rotation[i] = det * mirror.signs[i] * source.rotation[i];
+		if (mirror.signs[i] === -1) {
+			counterpart.origin[i] = 2 * mirror.centers[i] - source.origin[i];
+			counterpart.rotation[i] = det * mirror.signs[i] * source.rotation[i];
+			continue;
+		}
+		// 反馈#393 第三次复报：非镜像轴（纯平移轴）改成「对侧自身旧值 + 源增量」。
+		// 早前照抄源的绝对值，断链后把一侧挪开再编辑组内子组时，对侧的同一个子组会跳到源的
+		// 位置（origin）上。旋转增量的方向乘 det：两侧本来就互为镜像时
+		// 「对侧旧值 = det·源旧值」，结果与旧的「照抄源再按镜像关系取反」逐位一致。
+		let own = before?.own, pre = before?.source;
+		counterpart.origin[i] = own && pre && Array.isArray(own.origin) && Array.isArray(pre.origin)
+			? own.origin[i] + (source.origin[i] - pre.origin[i])
+			: source.origin[i];
+		counterpart.rotation[i] = own && pre && Array.isArray(own.rotation) && Array.isArray(pre.rotation)
+			? own.rotation[i] + det * (source.rotation[i] - pre.rotation[i])
+			: det * source.rotation[i];
 	}
-	// scale 只有骨骼格式的组才有
+	// scale 只有骨骼格式的组才有；缩放不受镜像取反影响（镜像只翻方向、不翻大小），
+	// 非镜像轴同样按「对侧旧值 + 源增量」（反馈#393 第三次复报）
 	if (source.scale && counterpart.scale) {
-		counterpart.scale[0] = source.scale[0];
-		counterpart.scale[1] = source.scale[1];
-		counterpart.scale[2] = source.scale[2];
+		let own = before?.own, pre = before?.source;
+		for (let i = 0; i < 3; i++) {
+			counterpart.scale[i] = own && pre && Array.isArray(own.scale) && Array.isArray(pre.scale)
+				? own.scale[i] + (source.scale[i] - pre.scale[i])
+				: source.scale[i];
+		}
 	}
 }
 
@@ -364,6 +408,19 @@ export const SmartCopyGroup = {
 		// 反馈#393：传了节点就按「它所在的那条链接」判定；多条独立链接并存时互不牵连。
 		// 不传时退回编辑级布尔（历史调用口径）。
 		return node ? this.linkAttrsLinked(node) : this.edit_attrs_linked;
+	},
+
+	/**
+	 * 反馈#393 第三次复报：这一对组「编辑前」的变换快照（源 + 对侧自身）。
+	 * initEdit 的 `recordEditState` 把两侧成员子树里每个组的 origin/rotation/scale 都记进了
+	 * `pre_group_transforms`，组级镜像换算据此把非镜像轴改成「对侧旧值 + 源增量」；
+	 * 缺快照（结构同步新建的节点、非本次编辑涉及的组）时返回 undefined，调用方退回旧行为。
+	 */
+	groupBefore(source: Group, counterpart: OutlinerNode): {own?: GroupTransformSnapshot, source?: GroupTransformSnapshot} | undefined {
+		let own = this.pre_group_transforms?.get(counterpart.uuid);
+		let source_before = this.pre_group_transforms?.get(source.uuid);
+		if (!own || !source_before) return undefined;
+		return {own, source: source_before};
 	},
 
 	/**
@@ -1207,7 +1264,7 @@ export const SmartCopyGroup = {
 					let before = partner.getChildlessCopy();
 					before.uuid = partner.uuid;
 					MirrorModeling.insertGroupIntoUndo(partner, aspects, before);
-					mirrorGroupTransform(group, partner, pairMirror(group, partner));
+					mirrorGroupTransform(group, partner, pairMirror(group, partner), this.groupBefore(group, partner));
 					this.syncName(group, partner, edited_names.get(group.uuid));
 					// 反馈#381：显隐属于组级属性——藏一侧就该把对侧一起藏起来。
 					// 只在本次编辑确实改过源组 visibility 时才同步：可见性平时是每侧独立的
@@ -1243,7 +1300,7 @@ export const SmartCopyGroup = {
 					let before = partner.getChildlessCopy();
 					before.uuid = partner.uuid;
 					MirrorModeling.insertGroupIntoUndo(partner, aspects, before);
-					mirrorGroupTransform(group, partner, pairMirror(group, partner));
+					mirrorGroupTransform(group, partner, pairMirror(group, partner), this.groupBefore(group, partner));
 					changed = true;
 				}
 			}

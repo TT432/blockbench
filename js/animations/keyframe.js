@@ -2,7 +2,7 @@ import { markerColors } from "../marker_colors";
 import { clipboard } from "../native_apis";
 import { invertMolang, negateMolang, processMolangReturn } from "../util/molang";
 import { openMolangEditor, molangVariableMenuEntries } from "./molang_editor";
-import { getEffectPathBase, isEffectPathAbsolute, resolveEffectPath, effectLookupRef } from "./effect_path";
+import { getEffectPathBase, isEffectPathAbsolute, resolveEffectPath, effectLookupRef, isEffectFramePathInputEnabled } from "./effect_path";
 
 export class KeyframeDataPoint {
 	constructor(keyframe) {
@@ -73,6 +73,12 @@ new Property(KeyframeDataPoint, 'string', 'locator',{label: tl('data.locator'), 
 new Property(KeyframeDataPoint, 'molang', 'script', {label: tl('timeline.pre_effect_script'), condition: point => ['particle', 'timeline'].includes(point.keyframe.channel), default: ''});
 new Property(KeyframeDataPoint, 'string', 'file', 	{label: tl('data.file_path'), condition: point => ['particle', 'sound'].includes(point.keyframe.channel)});
 new Property(KeyframeDataPoint, 'boolean', 'bind_to_actor', {exposed: false, default: true, condition: point => ['particle'].includes(point.keyframe.channel)});
+
+// 反馈#397：拖动表达式关键帧必须按「累计语义」写回。
+// 一次拖动手势由入口调用 Keyframe.beginOffsetDrag()/endOffsetDrag() 括起来，
+// 手势期间 offset() 以手势起点的表达式为基准、只叠加手势内的累计数值，
+// 因此写回结果永远只有一层括号，数值也只加一次总量。
+let keyframe_offset_drag = null;
 
 export class Keyframe {
 	constructor(data, uuid, animator) {
@@ -159,6 +165,14 @@ export class Keyframe {
 		}
 		return this;
 	}
+	// 反馈#397：拖动会话开始/结束。三条拖动入口（面板轴标签拖动 slideValue、
+	// 曲线编辑器拖动/缩放、视口 gizmo）在手势开始与结束时各调一次。
+	static beginOffsetDrag() {
+		keyframe_offset_drag = new Map();
+	}
+	static endOffsetDrag() {
+		keyframe_offset_drag = null;
+	}
 	offset(axis, amount, data_point = 0) {
 		if (data_point) data_point = Math.clamp(data_point, 0, this.data_points.length-1);
 		var value = this.get(axis, data_point);
@@ -171,18 +185,36 @@ export class Keyframe {
 			return value+amount
 		}
 
-		value = processMolangReturn(value, (expression) => {
+		// 反馈#397：拖动表达式关键帧时按累计语义写回。
+		// 旧实现把当前值（可能已带上一次写入的 `(...) + n`）当不透明字符串再包一层括号，
+		// 于是每 move 一次多一层括号，旋转轴还每帧加一个旋转间隔（默认 2.5）。
+		// 现在手势期间以起点表达式为基准，只累加手势内的数值总量。
+		let drag_entry;
+		if (keyframe_offset_drag) {
+			let drag_key = this.uuid + '|' + axis + '|' + data_point;
+			drag_entry = keyframe_offset_drag.get(drag_key);
+			if (!drag_entry) {
+				drag_entry = {base: value, total: 0};
+				keyframe_offset_drag.set(drag_key, drag_entry);
+			}
+			drag_entry.total += amount;
+		}
+		let base_value = drag_entry ? drag_entry.base : value;
+		let total = drag_entry ? drag_entry.total : amount;
+
+		value = processMolangReturn(base_value, (expression) => {
 			let trimmed = expression.trim();
 			if (!trimmed || trimmed === '0') {
-				return amount;
+				return trimFloatNumber(total);
 			}
 			if (/^-?\d+(\.\d+)?$/.test(trimmed)) {
-				return trimFloatNumber(parseFloat(trimmed) + amount);
+				return trimFloatNumber(parseFloat(trimmed) + total);
 			}
-			if (amount < 0) {
-				return `(${trimmed}) - ${trimFloatNumber(-amount)}`;
+			if (!total) return trimmed;
+			if (total < 0) {
+				return `(${trimmed}) - ${trimFloatNumber(-total)}`;
 			}
-			return `(${trimmed}) + ${trimFloatNumber(amount)}`;
+			return `(${trimmed}) + ${trimFloatNumber(total)}`;
 		});
 
 		this.set(axis, value, data_point)
@@ -1361,9 +1393,20 @@ Interface.definePanels(function() {
 					x: 'color_x',
 					y: 'color_y',
 					z: 'color_z',
-				}
+				},
+				// 社区版开关 community_effect_frame_path 的响应式镜像字段：
+				// Settings.get() 不是 Vue 响应式依赖，故由 syncCommunityEffectFramePathSetting()
+				// （setup_settings.js 的 refreshKeyframePanel）在创建与开关切换时写入。
+				effect_frame_path_on: false,
 			}},
+			created() {
+				this.syncCommunityEffectFramePathSetting();
+			},
 			methods: {
+				// 社区版开关 → 响应式镜像字段（「文件路径」输入框的相对路径占位提示）
+				syncCommunityEffectFramePathSetting() {
+					this.effect_frame_path_on = !!Settings.get('community_effect_frame_path');
+				},
 				updateInput(axis, value, data_point) {
 					updateKeyframeValue(axis, value, data_point);
 				},
@@ -1378,6 +1421,17 @@ Interface.definePanels(function() {
 				// 引用保持用户填写的写法（相对路径不会回退成绝对路径）。
 				applyFileRef(value, data_point) {
 					let ref = (value || '').trim();
+					// 社区版开关 community_effect_frame_path（默认关闭）：关闭时这一栏按普通文本处理——
+					// 只把文本写回引用字段，不按工程目录解析相对路径、也不加载文件（= 上游语义：
+					// 只有上传按钮写入的绝对路径/uuid 才指向真实资源）。普通关键帧编辑不走本函数。
+					if (!isEffectFramePathInputEnabled()) {
+						Timeline.selected.forEach(kf => {
+							let point = kf.data_points[data_point || 0];
+							if (point) point.file = ref;
+						});
+						this.$forceUpdate();
+						return;
+					}
 					if (KeyframeDataPoint.needsSavedProject(ref)) {
 						Blockbench.showQuickMessage('message.effect_relative_path_needs_save', 3000);
 						return;
@@ -1447,6 +1501,8 @@ Interface.definePanels(function() {
 						started = true;
 						if (!e1.touches && last_event == e1 && e1.target.requestPointerLock) e1.target.requestPointerLock();
 						Undo.initEdit({keyframes: Keyframe.selected});
+						// 反馈#397：轴标签拖动一次手势内，表达式关键帧按「起始表达式 + 累计值」写回
+						Keyframe.beginOffsetDrag();
 					}
 		
 					function move(e2) {
@@ -1497,6 +1553,8 @@ Interface.definePanels(function() {
 						if (document.exitPointerLock) document.exitPointerLock()
 						removeEventListeners(document, 'mousemove touchmove', move);
 						removeEventListeners(document, 'mouseup touchend', off);
+						// 反馈#397：手势结束，恢复逐次调用 offset() 的原有语义
+						if (started) Keyframe.endOffsetDrag();
 						if (total) {
 							Undo.finishEdit('Slide keyframe');
 						} else {
@@ -1639,7 +1697,10 @@ Interface.definePanels(function() {
 							</div>
 						</div>
 
-						<ul class="list" :style="{overflow: firstKeyframe.data_points.length > 1 ? 'auto' : 'visible'}">
+						<!-- 反馈#394：不再按数据点数量内联改变 overflow。单数据点时
+						     内联 overflow:visible 让长内容越过 max-height 直接画到下面
+						     的面板上；统一交给 css/panels.css 的滚动区处理 -->
+						<ul class="list">
 
 							<div v-for="(data_point, data_point_i) of firstKeyframe.data_points" class="keyframe_data_point">
 
@@ -1704,7 +1765,7 @@ Interface.definePanels(function() {
 											class="dark_bordered code keyframe_input tab_target"
 											v-model="data_point[key]"
 											:list="key == 'locator' && 'locator_suggestion_list'"
-											:placeholder="key == 'file' ? '${ tl('panel.keyframe.effect_file_placeholder') }' : null"
+											:placeholder="key == 'file' && effect_frame_path_on ? '${ tl('panel.keyframe.effect_file_placeholder') }' : null"
 											@focus="key == 'locator' && updateLocatorSuggestionList()"
 											@input="updateInput(key, $event.target.value, data_point_i)"
 											@change="key == 'file' && applyFileRef($event.target.value, data_point_i)"

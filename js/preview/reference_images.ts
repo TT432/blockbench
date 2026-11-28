@@ -442,7 +442,8 @@ export class ReferenceImage {
 			this.toolbar.querySelector('.tool[tool_id=visibility]').classList.toggle('enabled', this.visibility);
 			(this.toolbar.querySelector('.tool[tool_id=rotation]') as HTMLElement).style.display = this.view_mode == 'plane' ? 'block' : 'none';
 			let crop_button = this.toolbar.querySelector('.tool[tool_id=crop]') as HTMLElement;
-			if (crop_button) crop_button.style.display = (this.crop_mode || this.view_mode == 'plane') ? 'none' : '';
+			// 社区版开关 community_reference_crop（默认关闭）：关闭时裁切按钮不在悬浮工具栏里渲染
+			if (crop_button) crop_button.style.display = (this.crop_mode || this.view_mode == 'plane' || !Settings.get('community_reference_crop')) ? 'none' : '';
 			let crop_confirm = this.toolbar.querySelector('.tool[tool_id=crop_confirm]') as HTMLElement;
 			if (crop_confirm) crop_confirm.style.display = this.crop_mode ? '' : 'none';
 			let crop_cancel = this.toolbar.querySelector('.tool[tool_id=crop_cancel]') as HTMLElement;
@@ -594,6 +595,9 @@ export class ReferenceImage {
 		this.node.remove();
 	}
 	enterCropMode(): this {
+		// 社区版开关 community_reference_crop（默认关闭）：关闭时裁切按钮/右键项都不出现，
+		// 这里再挡一次旁路入口（插件直接调用、旧实例残留状态）。
+		if (!Settings.get('community_reference_crop')) return this;
 		if (this.crop_mode || this.view_mode == 'plane') return this;
 		this.select();
 		this._crop_backup = this.crop.slice();
@@ -1215,10 +1219,10 @@ export class ReferenceImage {
 				plane_position: {type: 'vector', label: 'reference_image.position', dimensions: 3, value: this.plane_position, condition: (form) => form.view_mode == 'plane'},
 				plane_rotation: {type: 'vector', label: 'reference_image.rotation', dimensions: 3, value: this.plane_rotation, condition: (form) => form.view_mode == 'plane'},
 				size: {type: 'vector', label: 'reference_image.size', dimensions: 2, linked_ratio: true, value: this.size},
-				crop_left: {type: 'number', label: 'reference_image.crop_left', value: Math.round((this.crop[0] || 0) * this.source_width), min: 0, max: this.source_width, step: 1},
-				crop_top: {type: 'number', label: 'reference_image.crop_top', value: Math.round((this.crop[1] || 0) * this.source_height), min: 0, max: this.source_height, step: 1},
-				crop_right: {type: 'number', label: 'reference_image.crop_right', value: Math.round((this.crop[2] || 0) * this.source_width), min: 0, max: this.source_width, step: 1},
-				crop_bottom: {type: 'number', label: 'reference_image.crop_bottom', value: Math.round((this.crop[3] || 0) * this.source_height), min: 0, max: this.source_height, step: 1},
+				crop_left: {type: 'number', label: 'reference_image.crop_left', value: Math.round((this.crop[0] || 0) * this.source_width), min: 0, max: this.source_width, step: 1, condition: () => !!Settings.get('community_reference_crop')},
+				crop_top: {type: 'number', label: 'reference_image.crop_top', value: Math.round((this.crop[1] || 0) * this.source_height), min: 0, max: this.source_height, step: 1, condition: () => !!Settings.get('community_reference_crop')},
+				crop_right: {type: 'number', label: 'reference_image.crop_right', value: Math.round((this.crop[2] || 0) * this.source_width), min: 0, max: this.source_width, step: 1, condition: () => !!Settings.get('community_reference_crop')},
+				crop_bottom: {type: 'number', label: 'reference_image.crop_bottom', value: Math.round((this.crop[3] || 0) * this.source_height), min: 0, max: this.source_height, step: 1, condition: () => !!Settings.get('community_reference_crop')},
 				rotation: {type: 'number', label: 'reference_image.rotation', value: this.rotation, condition: (form) => form.view_mode != 'plane'},
 				opacity: {type: 'range', label: 'reference_image.opacity', editable_range_label: true, value: this.opacity * 100, min: 0, max: 100, step: 1},
 				visibility: {type: 'checkbox', label: 'reference_image.visibility', value: this.visibility},
@@ -1230,12 +1234,13 @@ export class ReferenceImage {
 				if (this.removed) return;
 				let clear_mode_before = this.clear_mode;
 				let old_crop = this.getNormalizedCrop();
-				let new_crop = [
+				// 社区版开关 community_reference_crop（默认关闭）：字段被隐藏时不要用 0 覆盖已有裁切量
+				let new_crop = Settings.get('community_reference_crop') ? [
 					Math.clamp((result.crop_left || 0) / this.source_width, 0, 0.95),
 					Math.clamp((result.crop_top || 0) / this.source_height, 0, 0.95),
 					Math.clamp((result.crop_right || 0) / this.source_width, 0, 0.95),
 					Math.clamp((result.crop_bottom || 0) / this.source_height, 0, 0.95),
-				];
+				] : old_crop.slice();
 				this.extend({
 					source: result.source,
 					view_mode: result.view_mode,
@@ -1360,7 +1365,8 @@ ReferenceImage.prototype.menu = new Menu([
 		id: 'crop',
 		name: 'reference_image.crop',
 		icon: 'crop',
-		condition: (ref: ReferenceImage) => ref.view_mode != 'plane',
+		// 社区版开关 community_reference_crop（默认关闭）：关闭时右键菜单里不出现「裁切」
+		condition: (ref: ReferenceImage) => ref.view_mode != 'plane' && !!Settings.get('community_reference_crop'),
 		click(ref: ReferenceImage) {
 			if (ref.crop_mode) {
 				ref.exitCropMode(true);
@@ -1453,6 +1459,8 @@ ReferenceImage.prototype.menu = new Menu([
 		id: 'copy',
 		name: 'action.copy',
 		icon: 'fa-copy',
+		// 社区版开关 community_reference_copy_across（默认关闭）：关闭时右键菜单不出现「复制」
+		condition: () => !!Settings.get('community_reference_copy_across'),
 		click(reference: ReferenceImage) {
 			copyReferenceImage(reference);
 		}
@@ -1461,7 +1469,8 @@ ReferenceImage.prototype.menu = new Menu([
 		id: 'paste',
 		name: 'action.paste',
 		icon: 'fa-paste',
-		condition: () => getCopiedReferenceImage() != null,
+		// 社区版开关 community_reference_copy_across（默认关闭）：关闭时右键菜单不出现「粘贴」
+		condition: () => !!Settings.get('community_reference_copy_across') && getCopiedReferenceImage() != null,
 		click() {
 			pasteCopiedReferenceImage();
 		}
@@ -1686,6 +1695,8 @@ function getReferenceClipboardPreview(reference: ReferenceImage): string | null 
 }
 
 function copyReferenceImage(reference: ReferenceImage): void {
+	// 社区版开关 community_reference_copy_across（默认关闭）：关闭时不写系统剪贴板、不暂存副本
+	if (!Settings.get('community_reference_copy_across')) return;
 	copied_reference_image = reference.getSaveCopy();
 	const payload = encodeURIComponent(JSON.stringify({type: 'reference_image', content: copied_reference_image}));
 	const preview = getReferenceClipboardPreview(reference);
@@ -1710,6 +1721,8 @@ function copyReferenceImage(reference: ReferenceImage): void {
 }
 
 function getCopiedReferenceImage(): ReferenceImageOptions | null {
+	// 社区版开关 community_reference_copy_across（默认关闭）：关闭时不读上一次副本，也不解析剪贴板
+	if (!Settings.get('community_reference_copy_across')) return null;
 	if (copied_reference_image) return copied_reference_image;
 	if (!isApp) return null;
 	try {
@@ -1725,6 +1738,8 @@ function getCopiedReferenceImage(): ReferenceImageOptions | null {
 
 /** 反馈#223：从本窗口或系统剪贴板粘贴独立参考图，像素同时可供其他应用使用。 */
 function pasteCopiedReferenceImage(): void {
+	// 社区版开关 community_reference_copy_across（默认关闭）：关闭时粘贴入口整体不生效
+	if (!Settings.get('community_reference_copy_across')) return;
 	const options = getCopiedReferenceImage();
 	if (!options) return;
 	new ReferenceImage(options).addAsReference(true).select();
@@ -1789,7 +1804,8 @@ BARS.defineActions(function() {
 		name: 'action.paste',
 		icon: 'fa-paste',
 		category: 'view',
-		condition: () => getCopiedReferenceImage() != null,
+		// 社区版开关 community_reference_copy_across（默认关闭）：关闭时参考图模式工具栏的「粘贴」按钮不出现
+		condition: () => !!Settings.get('community_reference_copy_across') && getCopiedReferenceImage() != null,
 		click() {
 			pasteCopiedReferenceImage();
 		}

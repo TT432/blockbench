@@ -108,6 +108,9 @@ export const Animator = {
 		if (Panels.transform) {
 			Toolbars.element_origin.toPlace('bone_origin')
 		}
+		// 反馈#399：离开时被摘下的 controller emitter 在这里挂回（定位器按名字查找），
+		// 粒子预览与离开前一致，不会因为摘除而在切回后永久消失。
+		Animator.restoreParticleEmitters();
 		Animator.preview();
 	},
 	leave() {
@@ -118,6 +121,10 @@ export const Animator = {
 		Canvas.scene.remove(Animator.motion_trail);
 		Canvas.scene.remove(Animator.onion_skin_object);
 		Animator.resetParticles(true);
+		// 反馈#399：resetParticles() 跳过 controller 驱动的 emitter（tick_interval），
+		// 其 local_space 会一直挂在旧工程的定位器网格下、tick 定时器也继续在后台空转；
+		// 离开工程/动画模式时一并摘除并暂停，回到工程时由 restoreParticleEmitters() 恢复。
+		Animator.detachParticleEmitters();
 
 		three_grid.position.z = three_grid.position.x;
 		Canvas.ground_plane.position.z = Canvas.ground_plane.position.x;
@@ -169,6 +176,43 @@ export const Animator = {
 				if (emitter.tick_interval !== undefined) continue;
 				if (emitter.local_space.parent) emitter.local_space.parent.remove(emitter.local_space);
 				if (emitter.global_space.parent) emitter.global_space.parent.remove(emitter.global_space);
+			}
+		}
+	},
+	// 反馈#399：离开工程/离开动画模式时把粒子 emitter 的挂载点摘掉（等价 Three 的 removeFromParent）。
+	// local_space 由 timeline_animators.js / animation_controllers.js 挂进定位器（locator）网格，
+	// global_space 由 displayFrame() 挂进 Canvas.scene；resetParticles() 逐帧调用且刻意跳过
+	// controller 驱动的 emitter（tick_interval），于是这些 emitter 会永久留在旧工程的定位器网格下，
+	// 切回工程时同一个 emitter 又被反复重挂。这里统一摘除，并把 controller emitter 的 tick 定时器停掉
+	// ——否则离开标签页后它仍在后台推进粒子。回到工程时由 restoreParticleEmitters() 原样挂回。
+	detachParticleEmitters() {
+		for (let path in Animator.particle_effects) {
+			let {emitters} = Animator.particle_effects[path];
+			for (let uuid in emitters) {
+				let emitter = emitters[uuid];
+				if (emitter.local_space.parent) emitter.local_space.parent.remove(emitter.local_space);
+				if (emitter.global_space.parent) emitter.global_space.parent.remove(emitter.global_space);
+				if (emitter.tick_interval !== undefined) {
+					emitter.stopLoop();
+					emitter._bb_loop_suspended = true;
+				}
+			}
+		}
+	},
+	// 反馈#399：与 detachParticleEmitters() 对称，回到工程/动画模式时把挂起的 controller emitter
+	// 挂回。定位器按名字重新查找：工程可能已经换过，找不到就只恢复 global_space，绝不挂到别的工程的节点上。
+	restoreParticleEmitters() {
+		for (let path in Animator.particle_effects) {
+			let {emitters} = Animator.particle_effects[path];
+			for (let uuid in emitters) {
+				let emitter = emitters[uuid];
+				if (!emitter._bb_loop_suspended) continue;
+				delete emitter._bb_loop_suspended;
+				let locator = emitter.particle_locator && Locator.all.find(l => l.name == emitter.particle_locator);
+				if (locator && !emitter.local_space.parent) locator.mesh.add(emitter.local_space);
+				// global_space 原本由 Emitter.start() 挂在 WinterskyScene.space 下
+				if (!emitter.global_space.parent) WinterskyScene.space.add(emitter.global_space);
+				emitter.playLoop();
 			}
 		}
 	},
@@ -1755,6 +1799,15 @@ Interface.definePanels(function() {
 				custom_molangs: [],
 				registered_custom_molangs: [],
 				custom_molang_variables: [],
+				// 社区版开关的镜像值（响应式）：Settings.get() 本身不是 Vue 响应式依赖，
+				// 直接放进 computed 会被永久缓存（关→开后 v-if 不重算），故由
+				// syncCommunityMolangSettings() 在创建时与开关切换时（setup_settings.js 的
+				// refreshAdvancedMolangPanel）写入这两个字段来触发重算。
+				community_custom_molang_on: false,
+				community_plugin_custom_molang_on: false,
+				// 社区版开关 community_molang_variable_table（自定义 Molang 变量表）的响应式镜像值：
+				// 关闭时「自定义 Molang 变量」整区（表头 + 扫描按钮 + 条目列表）不渲染。
+				community_variable_table_on: false,
 				// 变量表名（小写）→ {name, reads, writes}，由 molang_references 索引重建
 				variable_references: {},
 				// 面板不可见时只标脏，等用户回到面板再全量扫描（大工程避免无谓遍历）
@@ -1768,11 +1821,29 @@ Interface.definePanels(function() {
 						if (!def || !def.name) return false;
 						return !this.custom_molangs.some(project_def => project_def && project_def.name && project_def.name.toLowerCase() == def.name.toLowerCase());
 					});
+				},
+				/**
+				 * 社区版开关门控（默认均关闭）：「自定义 Molang」整区只在对应开关开启且有条目时出现——
+				 * 项目定义看 community_custom_molang，插件注册定义看 community_plugin_custom_molang。
+				 * 开关值走 data 里的镜像字段（见 data() 注释），开关切换时由
+				 * setup_settings.js 的 refreshAdvancedMolangPanel() 调用 syncCommunityMolangSettings()。
+				 */
+				custom_molang_section_visible() {
+					let show_project = this.community_custom_molang_on && this.custom_molangs.length > 0;
+					let show_plugin = this.community_plugin_custom_molang_on && this.plugin_molangs.length > 0;
+					return show_project || show_plugin;
+				},
+				visible_custom_molangs() {
+					return this.community_custom_molang_on ? this.custom_molangs : [];
+				},
+				visible_plugin_molangs() {
+					return this.community_plugin_custom_molang_on ? this.plugin_molangs : [];
 				}
 			},
 			created() {
 				// 自定义 molang 列表/变量表引用 Project 属性数组（同一引用，外部修改自动反映）；
 				// 项目切换/新建/加载/定义增删时重取引用并刷新变量高亮
+				this.syncCommunityMolangSettings();
 				this.refreshCustomMolang();
 				this.refreshVariableReferences(true);
 				['select_project', 'new_project', 'load_project', 'update_custom_molang'].forEach(event_name => {
@@ -1809,6 +1880,12 @@ Interface.definePanels(function() {
 				document.removeEventListener('focusin', this._variable_reference_reveal_listener, true);
 			},
 			methods: {
+				// 社区版开关 → 响应式镜像字段（用于「自定义 Molang」区的 v-if/列表过滤）
+				syncCommunityMolangSettings() {
+					this.community_custom_molang_on = !!Settings.get('community_custom_molang');
+					this.community_plugin_custom_molang_on = !!Settings.get('community_plugin_custom_molang');
+					this.community_variable_table_on = !!Settings.get('community_molang_variable_table');
+				},
 				refreshCustomMolang() {
 					this.custom_molangs = (typeof Project != 'undefined' && Project) ? Project.custom_molangs : [];
 					this.registered_custom_molangs = getRegisteredCustomMolangs();
@@ -1819,6 +1896,8 @@ Interface.definePanels(function() {
 				// 插件注册的定义只读：右键不提供任何修改入口
 				customMolangContextMenu(def, event) {
 					if (!def || def.readonly) return;
+					// 社区版开关 community_custom_molang：默认关闭，关闭时不提供修改/删除入口
+					if (!Settings.get('community_custom_molang')) return;
 					new Menu([
 						{
 							name: 'dialog.custom_molang.edit_entry',
@@ -1843,15 +1922,20 @@ Interface.definePanels(function() {
 					Blockbench.dispatchEvent('update_custom_molang', {});
 				},
 				addCustomVariable() {
+					// 社区版开关 community_molang_variable_table：默认关闭，关闭时变量表整区不渲染，
+					// 这里再挡一次，防止旁路（快捷键/脚本/直接调用）往工程里塞条目。
+					if (!Settings.get('community_molang_variable_table')) return;
 					this.custom_molang_variables.push('');
 					this.markVariableTableEdited();
 				},
 				setCustomVariable(i, value) {
+					if (!Settings.get('community_molang_variable_table')) return;
 					// Vue 2 数组下标直接赋值不触发响应式，须用 Vue.set
 					Vue.set(this.custom_molang_variables, i, value);
 					this.markVariableTableEdited();
 				},
 				removeCustomVariable(i) {
+					if (!Settings.get('community_molang_variable_table')) return;
 					this.custom_molang_variables.splice(i, 1);
 					this.markVariableTableEdited();
 				},
@@ -1897,6 +1981,8 @@ Interface.definePanels(function() {
 					return group ? group.writes.length : 0;
 				},
 				openVariableReferenceMenu(name, kind, event) {
+					// 社区版开关 community_molang_variable_table：关闭时引用计数与跳转列表都不出现
+					if (!Settings.get('community_molang_variable_table')) return;
 					// 弹菜单前重算，保证跳转列表与当前编辑内容一致
 					this.refreshVariableReferences(true);
 					let group = this.variable_references[(name || '').toLowerCase()];
@@ -1910,6 +1996,8 @@ Interface.definePanels(function() {
 				},
 				// 扫描工程内所有可编辑 molang 位置的 v./variable. 引用，追加到变量表（保留现有条目）
 				autoScanProjectVariables() {
+					// 社区版开关 community_molang_variable_table：关闭时不扫描、不写工程
+					if (!Settings.get('community_molang_variable_table')) return;
 					if (typeof Project == 'undefined' || !Project) return;
 					let apply = () => {
 						let names = scanMolangVariableNames();
@@ -1973,17 +2061,17 @@ Interface.definePanels(function() {
 			template: `
 				<div style="flex-grow: 1; display: flex; flex-direction: column;">
 
-					<template v-if="custom_molangs.length || plugin_molangs.length">
+					<template v-if="custom_molang_section_visible">
 						<label class="custom_molang_section_label">${tl('panel.advanced_molang.custom_molangs')}</label>
 						<ul id="custom_molang_list">
-							<li v-for="def in custom_molangs" :key="def.uuid" @contextmenu="customMolangContextMenu(def, $event)" :title="def.description || def.body">
+							<li v-for="def in visible_custom_molangs" :key="def.uuid" @contextmenu="customMolangContextMenu(def, $event)" :title="def.description || def.body">
 								<div class="custom_molang_def_signature">
 									<span class="custom_molang_prefix">new.</span><span class="custom_molang_def_name">{{ def.name }}</span><span class="custom_molang_def_params">({{ def.params.join(', ') }})</span>
 									<span class="custom_molang_def_outputs" v-if="def.outputs && def.outputs.length">&rarr; ({{ def.outputs.join(', ') }})</span>
 								</div>
 								<div class="custom_molang_def_description" v-if="def.description">{{ def.description }}</div>
 							</li>
-							<li v-for="def in plugin_molangs" :key="def.uuid" class="plugin_definition" @contextmenu.prevent :title="def.description || def.body">
+							<li v-for="def in visible_plugin_molangs" :key="def.uuid" class="plugin_definition" @contextmenu.prevent :title="def.description || def.body">
 								<div class="custom_molang_def_signature">
 									<span class="custom_molang_prefix">new.</span><span class="custom_molang_def_name">{{ def.name }}</span><span class="custom_molang_def_params">({{ def.params.join(', ') }})</span>
 									<span class="custom_molang_def_outputs" v-if="def.outputs && def.outputs.length">&rarr; ({{ def.outputs.join(', ') }})</span>
@@ -1994,6 +2082,7 @@ Interface.definePanels(function() {
 						</ul>
 					</template>
 
+					<template v-if="community_variable_table_on">
 					<div class="custom_molang_section_header">
 						<label class="custom_molang_section_label" :title="'${tl('panel.advanced_molang.custom_variables.desc')}'">${tl('panel.advanced_molang.custom_variables')}</label>
 						<button type="button" class="custom_molang_scan_button" :title="'${tl('panel.advanced_molang.custom_variables.scan.desc')}'" @click="autoScanProjectVariables()">
@@ -2013,6 +2102,7 @@ Interface.definePanels(function() {
 							<button @click="addCustomVariable()"><i class="icon fa fa-plus"></i></button>
 						</li>
 					</ul>
+					</template>
 				</div>
 			`
 		}

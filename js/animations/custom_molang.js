@@ -23,6 +23,8 @@ Blockbench.on('unloaded_plugin', ({plugin}) => {
  */
 function openCustomMolangDialog(edit_def) {
 	if (!Project) return;
+	// 社区版开关 community_custom_molang：默认关闭，关闭时对话框不打开（工具栏/右键菜单入口也已隐藏）
+	if (!Settings.get('community_custom_molang')) return;
 	let dialog = new Dialog({
 		id: 'custom_molang',
 		title: edit_def ? 'dialog.custom_molang.edit_title' : 'action.create_custom_molang',
@@ -217,8 +219,10 @@ BARS.defineActions(function() {
 	new Action('create_custom_molang', {
 		icon: 'fa-square-root-variable',
 		category: 'animation',
-		condition: {modes: ['animate']},
+		// 社区版开关 community_custom_molang：默认关闭，关闭时高级 molang 面板工具栏按钮不出现
+		condition: {modes: ['animate'], method: () => !!Settings.get('community_custom_molang')},
 		click() {
+			if (!Settings.get('community_custom_molang')) return;
 			openCustomMolangDialog();
 		}
 	})

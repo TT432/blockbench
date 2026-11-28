@@ -1739,6 +1739,9 @@ new NodePreviewController(Mesh, {
 
 		let grid_enabled = (Modes.paint && settings.painting_grid.value) || (Modes.edit && settings.pixel_grid.value)
 		if (!grid_enabled) return;
+		// 社区版开关 community_pixel_grid_follow_rotation（默认关）：语义同 Cube.updatePixelGrid——
+		// 开启时网格盒持续跟随元素姿态，关闭时冻结在创建姿态（原版表现）。
+		let follow_rotation = !!Settings.get('community_pixel_grid_follow_rotation');
 
 		var positions = [];
 
@@ -1801,6 +1804,8 @@ new NodePreviewController(Mesh, {
 		box.frustumCulled = false;
 		mesh.grid_box = box;
 		mesh.add(box);
+		// 网格盒姿态开关与 Cube 共用（见 cube.js setPixelGridFollowRotation，经 window 暴露）
+		if (typeof setPixelGridFollowRotation === 'function') setPixelGridFollowRotation(box, follow_rotation);
 
 		this.dispatchEvent('update_painting_grid', {element});
 	},

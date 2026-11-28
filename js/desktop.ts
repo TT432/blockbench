@@ -782,6 +782,15 @@ function stripMarkdown(text: string): string {
 		.slice(0, 1200);
 }
 
+/**
+ * 社区版开关 community_update_checker（默认关闭）：热更新与手动检查更新的总开关。
+ * 关闭时只是不检查更新、不显示更新入口（帮助菜单项 + 标题栏按钮 + 更新日志弹窗），
+ * 不影响应用其它能力；版本回滚 rollback_version 是已下载载荷的恢复通道，不随本开关隐藏。
+ */
+function updateCheckerEnabled(): boolean {
+	return typeof Settings != 'undefined' && !!Settings.get('community_update_checker');
+}
+
 export const UpdateManager = {
 	manifest: null as {version: string, changelog?: string, size?: number} | null,
 	action: null as Action | null,
@@ -792,13 +801,16 @@ export const UpdateManager = {
 	last_retry_notice: 0,
 
 	initialize() {
-		this.showAppliedChangelog();
+		if (updateCheckerEnabled()) this.showAppliedChangelog();
 		// Keep startup fast: check for updates in the background
-		setTimeout(() => this.check(false), 4000);
+		// 社区版开关 community_update_checker 关闭时不做后台检查（也不发任何网络请求）
+		if (updateCheckerEnabled()) setTimeout(() => this.check(false), 4000);
 
 		new Action('check_for_updates', {
 			name: tl('menu.help.check_update'),
 			icon: 'refresh',
+			// 社区版开关 community_update_checker 默认关闭：帮助菜单入口随之隐藏
+			condition: () => updateCheckerEnabled(),
 			click: () => this.check(true)
 		});
 		MenuBar.menus.help.addAction('check_for_updates', '#about');
@@ -827,6 +839,8 @@ export const UpdateManager = {
 		menu.append(node);
 	},
 	async showAppliedChangelog() {
+		// 社区版开关 community_update_checker 默认关闭：关闭时不弹出更新后日志
+		if (!updateCheckerEnabled()) return;
 		try {
 			let applied = await ipcRenderer.invoke('bb-update:take-applied');
 			if (applied && applied.version) {
@@ -840,6 +854,8 @@ export const UpdateManager = {
 		} catch (err) {}
 	},
 	async check(manual: boolean) {
+		// 社区版开关 community_update_checker 默认关闭：关闭时既不 IPC 查更新、也不显示任何更新入口
+		if (!updateCheckerEnabled()) return;
 		let result: UpdateCheckResult;
 		try {
 			result = await ipcRenderer.invoke('bb-update:check');
@@ -852,12 +868,21 @@ export const UpdateManager = {
 			if (manual) Blockbench.showQuickMessage('update.no_update');
 			return;
 		}
-		if (this.action) return;
+		if (this.action) {
+			// 开关关闭期间入口被 clearUpdateEntry() 摘掉过：重新开启后把同一节点挂回去
+			//（getNode() 复用未连接的节点，不会产生第二个按钮），不重复登记 Action
+			if (!this.action.node.isConnected) {
+				this.action.toElement('#update_menu');
+				this.mountRollbackAction();
+			}
+			return;
+		}
 		if (result.type == 'cold') {
 			// The update requires a newer main process: fall back to a full install
 			this.action = new Action('update_available', {
 				name: tl('update.cold_available', [result.version]),
 				icon: 'browser_updated',
+				condition: () => updateCheckerEnabled(),
 				click: () => shell.openExternal(result.url)
 			});
 		} else {
@@ -867,6 +892,7 @@ export const UpdateManager = {
 			this.action = new Action('update_available', {
 				name: tl('update.available', [result.manifest.version]),
 				icon: icon_node,
+				condition: () => updateCheckerEnabled(),
 				click: () => this.confirmUpdate()
 			});
 		}
@@ -875,7 +901,20 @@ export const UpdateManager = {
 		MenuBar.menus.help.addAction(this.action);
 		this.mountRollbackAction();
 	},
+	/**
+	 * 社区版开关 community_update_checker 关闭时的即时收敛（由 setup_settings.js 的 onChange 调用）：
+	 * 把已经挂到标题栏的「更新到 x.y.z」按钮摘掉。帮助菜单里的 update_available / check_for_updates
+	 * 两项在打开菜单时按 condition 求值，所以不需要额外处理（condition 现在为假，自然不出现）。
+	 * Action 本身保留：重新开启后下一次检查会把同一节点挂回去（getNode() 会复用未连接的节点，
+	 * 不会产生第二个按钮）。
+	 */
+	clearUpdateEntry() {
+		document.querySelectorAll('#update_menu [toolbar_item="update_available"]').forEach(node => (node as HTMLElement).remove());
+		if (typeof BARS != 'undefined') BARS.updateConditions();
+	},
 	confirmUpdate() {
+		// 社区版开关 community_update_checker 默认关闭：关闭时不进入更新确认流程
+		if (!updateCheckerEnabled()) return;
 		if (!this.manifest) return;
 		new Dialog({
 			id: 'bb_update_confirm',
@@ -893,6 +932,8 @@ export const UpdateManager = {
 		}).show();
 	},
 	startDownload() {
+		// 社区版开关 community_update_checker 默认关闭：关闭时不发起载荷下载
+		if (!updateCheckerEnabled()) return;
 		this.last_retry_notice = 0;
 		this.progress_dialog = new Dialog({
 			title: tl('update.download_title', [this.manifest ? this.manifest.version : '']),

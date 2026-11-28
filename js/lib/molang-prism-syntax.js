@@ -45,7 +45,12 @@ function updateCustomMolangVariableHighlight() {
 	delete Prism.languages.molang['custom-variable'];
 	delete Prism.languages.molang['custom-param'];
 	let tokens = {};
-	let var_names = collectValidNames((typeof Project != 'undefined' && Project && Project.custom_molang_variables) || []);
+	// 社区版开关 community_molang_variable_table（默认关闭）：变量表整区不渲染时，
+	// 表内名字也不参与高亮（关闭 = 回到原版 molang 语法着色）。
+	let variable_table_enabled = typeof Settings == 'undefined' || !!Settings.get('community_molang_variable_table');
+	let var_names = variable_table_enabled
+		? collectValidNames((typeof Project != 'undefined' && Project && Project.custom_molang_variables) || [])
+		: [];
 	if (var_names.length) {
 		// 裸名与 v./variable. 前缀形式都算自定义变量，整体橙色
 		tokens['custom-variable'] = new RegExp('(?<![\\w.])(?:(?:v|variable)\\.)?(?:' + escapeRegExpSource(var_names) + ')(?![\\w.(])', 'i');

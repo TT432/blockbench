@@ -139,6 +139,10 @@ onVueSetup(function() {
 				structure: Keybinds.structure,
 				open_category: 'navigate',
 				search_term: '',
+				// 社区版开关 community_animator_keybindings 的响应式镜像字段：Settings.get() 不是
+				// Vue 响应式依赖，computed 直接读它不会随开关重算，所以由 syncCommunityKeybindSetting()
+				// 把开关值写进这里，list 读它来建立依赖（见 isListed / list 的注释）。
+				community_keybindings_on: false,
 				modifier_options: {
 					'': '-',
 					always: tl('modifier_actions.always'),
@@ -151,6 +155,8 @@ onVueSetup(function() {
 				} 
 			}},
 			created() {
+				// 社区版开关 community_animator_keybindings：把开关值同步进响应式镜像字段
+				this.syncCommunityKeybindSetting();
 				// 反馈#235：按「快捷键页 + 当前分页」记忆滚动位置，只存在内存里
 				this.scroll_memory = new ScrollMemory({
 					getKey: () => `keybinds/${this.open_category}`,
@@ -169,6 +175,23 @@ onVueSetup(function() {
 				}
 			},
 			methods: {
+				/** 社区版开关 community_animator_keybindings → 响应式镜像字段（由 setup_settings.js 的 onChange 调用） */
+				syncCommunityKeybindSetting() {
+					this.community_keybindings_on = typeof Settings != 'undefined' && !!Settings.get('community_animator_keybindings');
+				},
+				/**
+				 * 社区版开关 community_animator_keybindings 等：KeybindItem 可以带 condition，
+				 * 条件不满足时不在列表里出现（Action 的行为不变——它们的 condition 随模式变化，
+				 * 照旧全部列出，用户才能给当前不可用的动作预先录键）。
+				 * Mode 也继承 KeybindItem 且带 condition（例如 display / pose 在非对应格式下为假），
+				 * 但模式键位必须始终可改，否则用户切不到那个模式就再也改不了键——这里按
+				 * Modes.options 把模式排除在过滤之外，保持上游行为。
+				 */
+				isListed(item: KeybindItem | Action): boolean {
+					if (item.type != 'keybind_item' || item.condition == undefined) return true;
+					if (typeof Modes != 'undefined' && (Modes as any).options?.[item.id] === item) return true;
+					return !!Condition(item.condition);
+				},
 				record(item: KeybindItem | Action, sub_id?: string) {
 					if (sub_id && "sub_keybinds" in item) {
 						item.sub_keybinds[sub_id].keybind.record();
@@ -229,12 +252,15 @@ onVueSetup(function() {
 			},
 			computed: {
 				list() {
+					// 显式读一次镜像字段建立依赖：社区版开关值改写这里之后 computed 才会重算
+					//（$forceUpdate 只重渲染，不会让缓存的 computed 失效）
+					void this.community_keybindings_on;
 					if (this.search_term) {
 						let keywords = this.search_term.toLowerCase().replace(/_/g, ' ').split(' ');
 						let actions = [];
 
 						for (let action of Keybinds.actions) {
-			
+						
 							let missmatch = false;
 							for (let word of keywords) {
 								if (
@@ -254,13 +280,14 @@ onVueSetup(function() {
 								}
 								if (missmatch) break;
 							}
-							if (!missmatch) {
+							if (!missmatch && this.isListed(action)) {
 								actions.push(action)
 							}
 						}
 						return actions;
 					} else {
-						return this.structure[this.open_category].actions;
+						return (this.structure[this.open_category].actions as (Action | KeybindItem)[])
+							.filter(action => this.isListed(action));
 					}
 				},
 				title() {

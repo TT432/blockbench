@@ -73,6 +73,7 @@ export class UndoSystem {
 			this.history.shift()
 		}
 		this.index = this.history.length;
+		this.trimPixelSnapshots();
 
 		if (Collection.all.length) {
 			let nodes = [];
@@ -148,6 +149,33 @@ export class UndoSystem {
 			this.loadSave(this.current_save, new UndoSystem.save(this.current_save.aspects))
 		}
 		delete this.current_save;
+	}
+	/**
+	 * 反馈#395：像素快照（Texture.getUndoCopy 写入的 copy.pixels）用于撤回时同步写回画布，
+	 * 但它按 4 字节/像素计，undo_limit 默认 256，大贴图逐笔累积会吃掉大量内存。
+	 * 这里按总字节预算从**最旧的条目**开始丢弃像素快照：被丢弃的条目退回 img.src 异步解码
+	 * 的老路径（仍能撤回，只是失去「撤回后立刻落笔不被覆盖」的同步保证），最近若干步始终保留。
+	 */
+	trimPixelSnapshots(budget = 64 * 1024 * 1024) {
+		let snapshots = [];
+		let total = 0;
+		for (let entry of this.history) {
+			for (let save of [entry.before, entry.post]) {
+				if (!save || !save.textures) continue;
+				for (let uuid in save.textures) {
+					let copy = save.textures[uuid];
+					if (copy && copy.pixels instanceof ImageData) {
+						let bytes = copy.pixels.width * copy.pixels.height * 4;
+						snapshots.push([copy, bytes]);
+						total += bytes;
+					}
+				}
+			}
+		}
+		for (let i = 0; i < snapshots.length && total > budget; i++) {
+			delete snapshots[i][0].pixels;
+			total -= snapshots[i][1];
+		}
 	}
 	cancelSelection(revert_changes = false) {
 		let selection_before = this.current_selection_save;
@@ -284,6 +312,22 @@ export class UndoSystem {
  */
 export function serializeUndoSave(save) {
 	const serialized = omitKeys(save, ['aspects']);
+	/**
+	 * 反馈#395：copy.pixels 是本地同步写回画布用的内存缓存（ImageData），
+	 * 既不参与跨窗口同步，也不能直接 JSON 化。omitKeys 只做浅拷贝，
+	 * 所以这里必须给带快照的贴图副本换成去掉 pixels 的浅拷贝，不能就地 delete。
+	 */
+	if (save?.textures) {
+		let stripped;
+		for (let uuid in save.textures) {
+			let copy = save.textures[uuid];
+			if (copy && copy.pixels) {
+				if (!stripped) stripped = Object.assign({}, save.textures);
+				stripped[uuid] = omitKeys(copy, ['pixels']);
+			}
+		}
+		if (stripped) serialized.textures = stripped;
+	}
 	const aspects = save?.aspects;
 	if (aspects?.element_fields || aspects?.group_fields) {
 		serialized.aspects = {};
@@ -692,17 +736,30 @@ UndoSystem.save = class {
 					var tex = Texture.all.find(tex => tex.uuid == uuid)
 					if (tex) {
 						var require_reload = tex.mode !== this.textures[uuid].mode;
+						/**
+						 * 反馈#395：非分层贴图的像素回写必须同步完成。
+						 * 快照里带了原始像素（Texture.getUndoCopy 的 copy.pixels）时用
+						 * putImageData 直接写回画布；只有拿不到快照（大贴图超出预算、
+						 * 或跨窗口会话传来的 undo）时才退回 img.src 异步解码的老路径。
+						 */
+						var pixel_snapshot = this.textures[uuid].pixels;
+						var pixel_sync = false;
 						tex.extend(this.textures[uuid]);
 						if (tex.source_overwritten && this.textures[uuid].image_data) {
 							// If the source file was overwritten by more recent changes, make sure to display the original data
 							tex.convertToInternal(this.textures[uuid].image_data);
 						}
 						if (tex.layers_enabled) {
+							// 分层贴图由图层 ImageData 同步合成根画布，updateLayerChanges(true) 里
+							// 已经同步了 source 与 img，无需再走 updateSource() 的异步解码
 							tex.updateLayerChanges(true);
+							pixel_sync = tex.width > 0;
 						}
-						tex.updateSource();
+						if (tex.applyPixelSnapshot(pixel_snapshot)) pixel_sync = true;
+						if (!pixel_sync) tex.updateSource();
 						tex.keep_size = true;
-						if (require_reload || reference.textures[uuid] === true) {
+						// 同步写回后 img 已跟随画布，不能再触发无标记的 load()（它会让异步解码重新覆盖画布）
+						if (!pixel_sync && (require_reload || reference.textures[uuid] === true)) {
 							tex.load()
 						}
 						tex.syncToOtherProject();

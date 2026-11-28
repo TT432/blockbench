@@ -327,6 +327,17 @@ export class Texture {
 			copy.source = this.source
 			if (!this.layers_enabled) {
 				copy.image_data = this.getDataURL();
+				/**
+				 * 反馈#395：非分层贴图撤回时只能靠 dataURL + img.onload 异步解码回写 canvas
+				 * （见 img.onload 里的 `canvas.width = width; drawImage(img)` 分支），
+				 * 撤回后到解码落地的窗口里用户新落的笔画会被整块覆盖，表现为「撤回后画不上」。
+				 * 这里另存一份原始像素，供 Undo.load 用 putImageData 同步写回；体积由
+				 * Undo.trimPixelSnapshots() 的总预算约束（超预算时丢弃最旧条目的快照）。
+				 * 分层贴图本身就走 TextureLayer.extend 的 putImageData 同步路径，无需重复。
+				 */
+				if (this.canvas.width && this.canvas.height) {
+					copy.pixels = this.ctx.getImageData(0, 0, this.canvas.width, this.canvas.height);
+				}
 			}
 		}
 		return copy
@@ -2239,6 +2250,32 @@ export class Texture {
 	updateImageFromCanvas() {
 		this.img.update_from_canvas = true;
 		this.img.src = this.source;
+	}
+	/**
+	 * 反馈#395：把 undo 快照里的原始像素**同步**写回 canvas。
+	 *
+	 * 撤回（Undo.load）原本让 `updateSource()` 重新设 img.src，真正落像素的是异步的
+	 * `img.onload`（`canvas.width = width` 清空再 drawImage）。撤回后到解码落地之间用户
+	 * 新落的笔画会被这一下整块清掉；反过来，新笔画结束时 `updateImageFromCanvas()` 又会
+	 * 用新的 src 顶掉在途的撤回解码，让撤回静默失效。改成同步写回后画布在 Undo.load
+	 * 返回时就已经是快照状态，后续笔画天然画在快照之上，两个方向的错乱都不会发生。
+	 * @param {ImageData} pixels 快照像素；缺省/类型不符时返回 false，调用方退回异步老路径
+	 */
+	applyPixelSnapshot(pixels) {
+		if (this.layers_enabled || !(pixels instanceof ImageData)) return false;
+		if (this.canvas.width !== pixels.width || this.canvas.height !== pixels.height) {
+			this.canvas.width = pixels.width;
+			this.canvas.height = pixels.height;
+			if (this.selection) this.selection.changeSize(pixels.width, pixels.height);
+		}
+		this.width = pixels.width;
+		this.height = pixels.height;
+		this.ctx.putImageData(pixels, 0, 0);
+		// 同步 img/素材，并给在途解码打上 update_from_canvas，避免它把画布回写成旧内容
+		this.updateImageFromCanvas();
+		this.updateMaterial();
+		if (UVEditor.vue && UVEditor.vue.texture == this) UVEditor.updateOverlayCanvas();
+		return true;
 	}
 	getActiveCanvas() {
 		let layer = this.layers_enabled && this.getActiveLayer();

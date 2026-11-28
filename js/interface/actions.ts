@@ -33,6 +33,11 @@ export interface KeybindItemOptions {
 	description?: string
 	category?: string
 	keybind?: Keybind
+	/**
+	 * 可选显示条件：条件不满足时该键位项不出现在 设置 → 键盘 里（社区版开关用它隐藏默认关闭的功能入口）。
+	 * 注意它只影响「是否列出」，不影响键位本身——画布等消费方仍应自己按开关决定用自定义还是默认键位。
+	 */
+	condition?: ConditionResolvable
 	variations?: {
 		[key: string]: { name: string; description?: string }
 	}
@@ -338,6 +343,8 @@ export class KeybindItem {
 			this.keybind = new Keybind(null, this.default_keybind?.variations).set(data.keybind);
 		}
 		this.variations = data.variations;
+		// 可选显示条件（社区版开关）：设置 → 键盘 的列表按它过滤，关闭时不列出该条目
+		this.condition = data.condition;
 
 		Keybinds.actions.push(this)
 		Keybinds.extra[this.id] = this;

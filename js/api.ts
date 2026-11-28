@@ -312,8 +312,13 @@ export const Blockbench = {
 	 * the project. It is removed automatically when the registering plugin unloads.
 	 * Returns the registered definition (with `delete()`), or `null` if validation failed or the
 	 * name is already taken.
+	 *
+	 * 社区版开关 community_plugin_custom_molang：默认关闭，关闭时本入口**静默不生效**——
+	 * 直接返回 `null`，不告警也不抛异常，插件的 onload 照常继续（避免开关关掉就打断插件加载）；
+	 * 调用方需按「注册失败」处理（返回 null 即未登记，`new.名字` 处按未定义处理）。
 	 */
 	registerCustomMolang(definition: CustomMolangDefinitionOptions): CustomMolangDefinition | null {
+		if (typeof Settings != 'undefined' && !Settings.get('community_plugin_custom_molang')) return null;
 		return registerCustomMolangDefinition(definition, Plugins.currently_loading || '');
 	},
 	get Undo() {

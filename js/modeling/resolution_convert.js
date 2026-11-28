@@ -85,11 +85,14 @@
 		Blockbench.showQuickMessage(tl('message.convert_resolution.done', [factor]));
 	}
 
+	// 社区版功能「分辨率转换」默认关闭（设置 → 社区版功能 → 分辨率转换）：
+	// 关闭时菜单栏 文件 → 分辨率转换 的入口不出现，执行函数首行再挡一次防旁路。
 	new Action('convert_resolution', {
 		icon: 'photo_size_select_large',
 		category: 'file',
-		condition: () => !!Project,
+		condition: () => !!Settings.get('community_resolution_convert') && !!Project,
 		click() {
+			if (!Settings.get('community_resolution_convert')) return;
 			let form = {
 				text: {type: 'info', text: tl('dialog.convert_resolution.text')},
 				factor: {

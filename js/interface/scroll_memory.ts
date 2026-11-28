@@ -1,6 +1,10 @@
 // 反馈#235：可滚动页面记忆上次滚动的具体位置，并在滚动区域右上角提供「回到顶部」按钮。
 // 位置只保存在内存里（进程生命周期内有效），软件重启后自然清零，不做 localStorage /
 // Setting 持久化。记忆按「对话框 + 分页（或手册里的当前选择）」分键，互不覆盖。
+//
+// 社区版开关 community_scroll_memory（默认关闭）：关闭时整条链路空转——不记位置、不恢复位置、
+// 不渲染「回到顶部」按钮；各窗口本身照常工作（每次打开都从顶部开始）。
+// 判定集中在本文件的 scrollMemoryEnabled()，设置页的 onChange 调 resetScrollMemory() 即时复位。
 import { Interface } from "./interface";
 
 const scroll_positions: Record<string, number> = {};
@@ -8,6 +12,11 @@ const scroll_positions: Record<string, number> = {};
 const BUTTON_MIN_SCROLL = 24;
 // 平滑滚动期间不要记录中间位置，动画结束后再恢复记录
 const SMOOTH_SCROLL_DURATION = 500;
+
+/** 社区版开关 community_scroll_memory 的读取口（设置尚未初始化时按关闭处理） */
+export function scrollMemoryEnabled(): boolean {
+	return typeof Settings != 'undefined' && !!Settings.get('community_scroll_memory');
+}
 
 const SCROLL_MEMORY_CSS = `
 .scroll_top_area {
@@ -79,6 +88,8 @@ export class ScrollMemory {
 	 * 在组件的 mounted 里调用。
 	 */
 	attach(wrapper: HTMLElement | null): void {
+		// 社区版开关关闭：不挂监听、不建「回到顶部」按钮（窗口本身照常滚动）
+		if (!scrollMemoryEnabled()) return;
 		ensureScrollMemoryCSS();
 		this.container = this.options.getContainer();
 		if (!this.container) return;
@@ -98,6 +109,7 @@ export class ScrollMemory {
 	/** 把当前滚动位置记到当前分页的键上。切换分页/内容前调用。 */
 	save(): void {
 		if (!this.container || this.scrolling_to_top) return;
+		if (!scrollMemoryEnabled()) return;
 		if (this.options.isFiltered?.()) return;
 		scroll_positions[this.options.getKey()] = this.container.scrollTop;
 	}
@@ -107,6 +119,8 @@ export class ScrollMemory {
 	 * 函数内部再等一帧，确保新内容已经有可滚动的高度。
 	 */
 	restore(): void {
+		// 社区版开关关闭：不恢复位置（各窗口打开时从顶部开始）
+		if (!scrollMemoryEnabled()) return;
 		let token = ++this.token;
 		requestAnimationFrame(() => {
 			if (token !== this.token || !this.container) return;
@@ -120,6 +134,10 @@ export class ScrollMemory {
 	/** 同步「回到顶部」按钮的可见状态 */
 	update(): void {
 		if (!this.container || !this.button) return;
+		if (!scrollMemoryEnabled()) {
+			this.button.classList.remove('visible');
+			return;
+		}
 		let scrollable = this.container.scrollHeight > this.container.clientHeight + 1;
 		this.button.classList.toggle('visible', scrollable && this.container.scrollTop > BUTTON_MIN_SCROLL);
 	}
@@ -150,3 +168,16 @@ export class ScrollMemory {
 		});
 	};
 }
+
+/**
+ * 社区版开关 community_scroll_memory 关闭时的即时复位（由 setup_settings.js 的 onChange 调用）：
+ * 清掉已记录的位置，并把已经挂上的「回到顶部」按钮摘掉、去掉 wrapper 的相对定位类。
+ * 不销毁 ScrollMemory 实例本身——重新开启后各窗口重新 attach 一次就恢复工作。
+ */
+export function resetScrollMemory(): void {
+	for (let key in scroll_positions) delete scroll_positions[key];
+	document.querySelectorAll('.scroll_top_button').forEach(node => node.remove());
+	document.querySelectorAll('.scroll_top_area').forEach(node => node.classList.remove('scroll_top_area'));
+}
+// setup_settings.js 的开关 onChange 走全局名调用（该文件不 import，只认全局）
+Object.assign(window, {resetScrollMemory});

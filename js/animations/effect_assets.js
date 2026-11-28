@@ -841,8 +841,10 @@ BARS.defineActions(function() {
 	new Action('import_particle', {
 		icon: 'wand_shine',
 		category: 'file',
-		condition: () => Project && !Format.image_editor,
+		// 社区版开关 community_particle_panel（默认关闭）：面板不出现时导入入口也一并隐藏
+		condition: () => Project && !Format.image_editor && !!Settings.get('community_particle_panel'),
 		click() {
+			if (!Settings.get('community_particle_panel')) return;
 			Blockbench.import({
 				resource_id: 'animation_particle',
 				extensions: ['json'],
@@ -868,8 +870,10 @@ BARS.defineActions(function() {
 	new Action('import_sound', {
 		icon: 'music_note',
 		category: 'file',
-		condition: () => Project && !Format.image_editor,
+		// 社区版开关 community_sound_panel（默认关闭）：面板不出现时导入入口也一并隐藏
+		condition: () => Project && !Format.image_editor && !!Settings.get('community_sound_panel'),
 		click() {
+			if (!Settings.get('community_sound_panel')) return;
 			Blockbench.import({
 				resource_id: 'animation_audio',
 				extensions: ['ogg', 'wav', 'mp3'],
@@ -896,8 +900,9 @@ BARS.defineActions(function() {
 // with model import; particles support drop onto the panel instead)
 Blockbench.addDragHandler(
 	'sound_asset',
-	{extensions: ['ogg', 'wav', 'mp3'], propagate: true, readtype: 'binary', condition: () => Project && !Format.image_editor && !Dialog.open},
+	{extensions: ['ogg', 'wav', 'mp3'], propagate: true, readtype: 'binary', condition: () => Project && !Format.image_editor && !Dialog.open && !!Settings.get('community_sound_panel')},
 	function(files) {
+		if (!Settings.get('community_sound_panel')) return;
 		let affected_before = files.map(f => isApp && f.path && SoundAsset.all.find(a => a.path === f.path)).filter(a => a);
 		Undo.initEdit({sounds: affected_before});
 		let added = [];
@@ -915,7 +920,10 @@ Interface.definePanels(function() {
 
 	let particle_component = Vue.extend({
 		props: {
-			particle: ParticleAsset
+			particle: ParticleAsset,
+			// 社区版开关 community_missing_particle_reimport 的响应式镜像（来自面板 data）：
+			// 关闭时缺失条目不标红、点击没有动作，避免把「点击重新导入」这个入口露出来。
+			reimport_on: {type: Boolean, default: false},
 		},
 		methods: {
 			getDescription(particle) {
@@ -923,21 +931,23 @@ Interface.definePanels(function() {
 				return particle.getIdentifier() || particle.path || '';
 			},
 			handleClick(particle) {
+				// 执行点守卫：开关关闭时（默认）点击缺失条目不再触发重新导入
+				if (!Settings.get('community_missing_particle_reimport')) return;
 				if (!particle.content) particle.changeFile();
 			},
 		},
 		template: `
 			<li
 				class="texture particle_asset"
-				v-bind:class="{missing: !particle.content}"
+				v-bind:class="{missing: !particle.content && reimport_on}"
 				v-bind:texid="particle.uuid"
-				:title="particle.content ? '' : tl('panel.particles.missing_particle')"
+				:title="particle.content ? '' : (reimport_on ? tl('panel.particles.missing_particle') : '')"
 				@click="handleClick(particle)"
 				@contextmenu.prevent.stop="particle.showContextMenu($event)"
 				@dblclick="particle.rename()"
 			>
 				<div class="texture_icon_wrapper particle_texture_slot" :title="tl('menu.particle_asset.change_texture')" @click.stop="particle.changeTexture()">
-					<i v-if="!particle.content" class="material-icons particle_missing_icon">error_outline</i>
+					<i v-if="!particle.content && reimport_on" class="material-icons particle_missing_icon">error_outline</i>
 					<img v-else-if="particle.texture" :src="particle.texture" class="texture_icon" width="48px" alt="" />
 					<i v-else class="material-icons particle_texture_slot_empty">image</i>
 				</div>
@@ -1018,7 +1028,9 @@ Interface.definePanels(function() {
 		growable: true,
 		resizable: true,
 		// 反馈#111：粒子/声音面板只在动画模式出现
-		condition: {modes: ['animate'], method: () => !Format.image_editor},
+		// 社区版开关 community_particle_panel（默认关闭）：关闭时面板不出现在侧栏面板列表里
+		// （updateSidebarOrder 按 condition 摘掉容器；工程里的 particles 数组原样保留）。
+		condition: {modes: ['animate'], method: () => !Format.image_editor && !!Settings.get('community_particle_panel')},
 		default_position: {
 			slot: 'left_bar',
 			float_position: [0, 0],
@@ -1035,14 +1047,27 @@ Interface.definePanels(function() {
 			name: 'panel-particles',
 			data() { return {
 				particles: ParticleAsset.all,
+				// 社区版开关 community_missing_particle_reimport 的响应式镜像字段：
+				// Settings.get() 本身不是 Vue 响应式依赖，写进 computed/模板不会随开关重算，
+				// 故由 syncCommunityEffectAssetSettings()（setup_settings.js 的 refreshEffectAssetPanels）写入。
+				missing_reimport_on: false,
 			}},
 			components: {ParticleAsset: particle_component},
+			created() {
+				this.syncCommunityEffectAssetSettings();
+			},
 			methods: {
+				// 社区版开关 → 响应式镜像字段（缺失粒子重导的标红与点击入口）
+				syncCommunityEffectAssetSettings() {
+					this.missing_reimport_on = !!Settings.get('community_missing_particle_reimport');
+				},
 				openMenu(event) {
 					Interface.Panels.particles.menu.show(event)
 				},
 				handleDrop(event) {
 					if (!event.dataTransfer?.files?.length) return;
+					// 社区版开关 community_particle_panel：关闭时面板不在侧栏，这里再挡一次旁路拖放
+					if (!Settings.get('community_particle_panel')) return;
 					readDroppedFiles(event.dataTransfer.files, 'text').then(files => {
 						let valid_files = files.filter(f => {
 							let json = autoParseJSON(f.content, {file_path: f.path});
@@ -1067,6 +1092,7 @@ Interface.definePanels(function() {
 							v-for="particle in particles"
 							:key="particle.uuid"
 							:particle="particle"
+							:reimport_on="missing_reimport_on"
 						></ParticleAsset>
 					</ul>
 				</div>
@@ -1082,7 +1108,9 @@ Interface.definePanels(function() {
 		growable: true,
 		resizable: true,
 		// 反馈#111：粒子/声音面板只在动画模式出现，默认与粒子面板合并为一组卡片
-		condition: {modes: ['animate'], method: () => !Format.image_editor},
+		// 社区版开关 community_sound_panel（默认关闭）：关闭时面板不出现在侧栏面板列表里
+		// （工程里的 sounds 数组原样保留）。
+		condition: {modes: ['animate'], method: () => !Format.image_editor && !!Settings.get('community_sound_panel')},
 		default_position: {
 			slot: 'left_bar',
 			float_position: [0, 0],
@@ -1108,6 +1136,8 @@ Interface.definePanels(function() {
 				},
 				handleDrop(event) {
 					if (!event.dataTransfer?.files?.length) return;
+					// 社区版开关 community_sound_panel：关闭时面板不在侧栏，这里再挡一次旁路拖放
+					if (!Settings.get('community_sound_panel')) return;
 					readDroppedFiles(event.dataTransfer.files, 'binary').then(files => {
 						let affected_before = files.map(f => f.path && SoundAsset.all.find(a => a.path === f.path)).filter(a => a);
 						Undo.initEdit({sounds: affected_before});

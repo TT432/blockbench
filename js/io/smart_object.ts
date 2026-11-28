@@ -1226,13 +1226,16 @@ Object.defineProperty(Group.prototype, 'icon', {
 });
 
 BARS.defineActions(() => {
+	// 社区版功能「智能对象」默认关闭（设置 → 社区版功能 → 智能对象）：condition 里读开关，
+	// 关闭时右键菜单/工具栏里的四个入口都不出现；执行函数首行再挡一次，防止旁路入口直接跑起来。
 	new Action('create_smart_object', {
 		icon: 'folder_special',
 		category: 'edit',
-		condition: () => Modes.edit && !SmartObject.isSmartTab() &&
+		condition: () => !!Settings.get('community_smart_object') && Modes.edit && !SmartObject.isSmartTab() &&
 			Group.first_selected instanceof Group &&
 			!Group.first_selected.smart_object,
 		click() {
+			if (!Settings.get('community_smart_object')) return;
 			const group = Group.first_selected;
 			if (group instanceof Group) SmartObject.createFromGroup(group);
 		},
@@ -1240,10 +1243,11 @@ BARS.defineActions(() => {
 	new Action('edit_smart_object', {
 		icon: 'folder_special',
 		category: 'edit',
-		condition: () => Modes.edit && !SmartObject.isSmartTab() &&
+		condition: () => !!Settings.get('community_smart_object') && Modes.edit && !SmartObject.isSmartTab() &&
 			Group.first_selected instanceof Group &&
 			!!Group.first_selected.smart_object,
 		click() {
+			if (!Settings.get('community_smart_object')) return;
 			const group = Group.first_selected;
 			if (group instanceof Group) SmartObject.openGroup(group);
 		},
@@ -1251,10 +1255,11 @@ BARS.defineActions(() => {
 	new Action('demote_smart_object', {
 		icon: 'folder',
 		category: 'edit',
-		condition: () => Modes.edit && !SmartObject.isSmartTab() &&
+		condition: () => !!Settings.get('community_smart_object') && Modes.edit && !SmartObject.isSmartTab() &&
 			Group.first_selected instanceof Group &&
 			!!Group.first_selected.smart_object,
 		click() {
+			if (!Settings.get('community_smart_object')) return;
 			const group = Group.first_selected;
 			if (group instanceof Group) SmartObject.demoteGroup(group);
 		},
@@ -1262,8 +1267,9 @@ BARS.defineActions(() => {
 	new Action('open_smart_object_parent', {
 		icon: 'tab',
 		category: 'file',
-		condition: () => SmartObject.isSmartTab(),
+		condition: () => !!Settings.get('community_smart_object') && SmartObject.isSmartTab(),
 		click() {
+			if (!Settings.get('community_smart_object')) return;
 			SmartObject.openParentProject(Project);
 		},
 	});
