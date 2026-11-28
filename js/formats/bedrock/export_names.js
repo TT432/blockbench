@@ -174,7 +174,17 @@ export function buildBedrockExportNames() {
 	// 反馈#271：设置「基岩版导出：自动规范化名称」关闭时，四类名称全部按原样导出（不做不合规替换，
 	// 也不产生改名报告）。短名称表仍按实际导出名计算。
 	// 桥接到外部工具（YSM 模型包）的项目一律不改名：名称被包内文件按名引用。
+	//
+	// 用户决策：「自动规范化名称」只在工程以 .bbmodel 文件形式存在时才生效，否则（新建未保存、
+	// 从 .json 等外部文件或其他工具打开）无论设置项取值如何都不改名。.bbmodel 是编辑器自己的工程容器；
+	// 非 .bbmodel 工程的内部名称来自外部文件/其他工具并按名引用，改名会与那些文件对不上。
+	// 判据只看 save_path（不看 getFileExtension()，它会回退到 export_path，与本口径相反）。
+	const save_path = (typeof Project != 'undefined' && Project && typeof Project.save_path == 'string')
+		? Project.save_path.trim()
+		: '';
+	const is_bbmodel_project = /\.bbmodel$/i.test(save_path);
 	const auto_rename = !isPackBoundProject()
+		&& is_bbmodel_project
 		&& (typeof settings == 'undefined' || settings.community_bedrock_export_rename?.value !== false);
 	const bones = createDomain(collectNodes(() => Group.all), 'bone', 'bone', auto_rename);
 	const locators = createDomain(collectNodes(() => {
