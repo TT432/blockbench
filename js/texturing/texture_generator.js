@@ -12,6 +12,29 @@ export const TextureGenerator = {
 		west:	{c1: '#f48686', c2: '#FFA7A4', place: t => {return {x: t.posx+t.z+t.x, 	y: t.posy+t.z, 	w: t.z, 	h: t.y}}},
 		south:	{c1: '#f8dd72', c2: '#FFF899', place: t => {return {x: t.posx+t.z+t.x+t.z,y: t.posy+t.z, 	w: t.x, 	h: t.y}}},
 	},
+	/**
+	 * 反馈#404：默认「像素密度」（对话框中 16/32/64… 各档预设的键，res_multiple = 键/16 = 每 UV 单位的像素数）。
+	 * 优先按可用贴图反推（贴图像素宽 / 它的 UV 宽度 × 16），与「向模板追加」同一口径；
+	 * 没有可用贴图时按工程纹理规格推：一个方块（Format.block_size 个 UV 单位）占 Project.texture_width 像素，
+	 * 即密度 = 工程纹理宽 / block_size × 16。原先这里直接落硬编码 16，工程纹理尺寸不是 16 时
+	 * 首次生成出的贴图单方块像素数就不对，只能再生成一次（此时已有贴图可反推）才对。
+	 * 贴图还在解码时 width / UV 宽度为 0，同样不能作为依据，走下一条回退。
+	 */
+	getDefaultPixelDensity(prefer_texture) {
+		let candidates = [];
+		if (prefer_texture instanceof Texture) candidates.push(prefer_texture);
+		let default_texture = Texture.getDefault();
+		if (default_texture instanceof Texture && !candidates.includes(default_texture)) candidates.push(default_texture);
+		for (let texture of candidates) {
+			let uv_width = texture.getUVWidth();
+			let density = (texture.width / uv_width) * 16;
+			if (texture.width > 0 && uv_width > 0 && isFinite(density) && density > 0) return density;
+		}
+		let block_size = Format.block_size || 16;
+		let texture_width = (Project && (Project.texture_width || Project.texture_height)) || block_size;
+		let density = texture_width / block_size * 16;
+		return (isFinite(density) && density > 0) ? density : 16;
+	},
 	addBitmapDialog(callback) {
 		let type_options = {};
 		if (Format.edit_mode) {
@@ -21,8 +44,6 @@ export const TextureGenerator = {
 			}
 		}
 		type_options.blank = 'dialog.create_texture.type.blank';
-		let resolution = Texture.getDefault() ? (Texture.getDefault().width/Texture.getDefault().getUVWidth())*16 : 16;
-
 		let resolution_presets = {
 			16: null,
 			32: null,
@@ -33,6 +54,14 @@ export const TextureGenerator = {
 		};
 		for (let key in resolution_presets) {
 			resolution_presets[key] = (Format.block_size * (key / 16)) + 'x';
+		}
+		// 反馈#404：默认密度按可用贴图反推、没有可用贴图时按工程纹理规格推（见 getDefaultPixelDensity），
+		// 不再落硬编码 16。预设只有 16/32/…/512 这几档，推出的值向上取最近的一档，
+		// 保证下拉框取值与 StateMemory 记忆值都落在合法档位上。
+		let resolution = TextureGenerator.getDefaultPixelDensity();
+		if (!Object.prototype.hasOwnProperty.call(resolution_presets, resolution)) {
+			let preset_keys = Object.keys(resolution_presets).map(key => parseInt(key));
+			resolution = preset_keys.find(key => key >= resolution) ?? preset_keys[preset_keys.length - 1];
 		}
 		// 反馈#373：这张对话框记住上一次确认的设定（跨对话框、跨工程、跨启动继承），
 		// 与「向模板追加元素」(#185) 同一套 StateMemory 记忆。名称不记——带出上一次的贴图名
@@ -679,9 +708,11 @@ export const TextureGenerator = {
 				setTimeout(finish, 15000);
 			})));
 		}
-		// options.resolution 可能是在图片尚未解码时计算的 0/NaN；等待完成后才能信赖目标尺寸。
-		if ((!Number.isFinite(Number(options.resolution)) || Number(options.resolution) <= 0) && makeTexture instanceof Texture) {
-			options.resolution = 16 * makeTexture.width / makeTexture.getUVWidth();
+		// options.resolution 可能是在图片尚未解码时计算的 0/NaN；等待完成后才能取到可靠值。
+		// 反馈#404：回退口径改成「可用贴图反推 → 工程纹理规格」（见 getDefaultPixelDensity），
+		// 且创建新贴图（makeTexture 是回调）时同样回退——原先只在向模板追加时才回退，创建路径会留下 0/NaN 密度。
+		if (!(Number(options.resolution) > 0)) {
+			options.resolution = TextureGenerator.getDefaultPixelDensity(makeTexture instanceof Texture ? makeTexture : null);
 		}
 		res_multiple = options.resolution / 16;
 		function faceRect(cube, face_key, tex, x, y, face_old_pos_id) {
