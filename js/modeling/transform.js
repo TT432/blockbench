@@ -1083,9 +1083,9 @@ export function getAxisLockToggle(tool_id) {
 	if (tool_id === 'resize_tool') return BarItems.size_slider_local_axis_lock;
 }
 /**
- * 社区版开关 community_axis_lock_own_transform（默认关）：自身位置/旋转轴锁定的总开关。
- * 位置与旋转两个工具条 Toggle 以 linked_setting 共用该设置（按钮状态恒与设置一致），
- * 这里是所有读取点的唯一判定口：开关关着时无论按钮状态如何都视为「未锁定」。
+ * 社区版开关 community_axis_lock_own_transform（默认关）：自身位置/旋转轴锁定的总开关（功能闸门）。
+ * 位置与旋转两个工具条 Toggle 各自独立表示「锁/不锁」，不再回写该设置（反馈#403）；
+ * 这里是所有读取点的唯一判定口：总开关关着时无论按钮状态如何都视为「未锁定」。
  * 尺寸锁（community_size_axis_lock）是另一个独立设置，不走这里。
  */
 export function axisLockActive(toggle) {
@@ -2308,16 +2308,18 @@ BARS.defineActions(function() {
 	})
 
 	// 社区版开关 community_axis_lock_own_transform（默认关）：位置/旋转的自身轴锁定总开关。
-	// 两个锁按钮共用这一个设置（linked_setting 双向同步），按钮状态恒与设置一致；
-	// 关闭时按钮不可用（condition 读设置），且所有读取点经 axisLockActive() 一律视为未锁定。
+	// 反馈#402：按钮标题/描述用自己的短文案（与设置项标题区分，两个锁按钮标题互不相同）。
+	// 反馈#403：不再用 linked_setting —— 按钮只切「锁/不锁」，不回写设置项、不落盘；
+	// 设置项只是功能总闸（condition 要求它为 true），按钮初始态从设置项单向取值。
 	let toggle_pos_axis_lock = new Toggle('position_slider_local_axis_lock', {
+		name: 'action.position_slider_local_axis_lock',
+		description: 'action.position_slider_local_axis_lock.desc',
 		icon: 'lock',
-		default: false,
+		default: !!Settings.get('community_axis_lock_own_transform'),
 		category: 'transform',
-		linked_setting: 'community_axis_lock_own_transform',
 		condition: () => Settings.get('community_axis_lock_own_transform') && Condition(slider_pos_common_options.condition),
 		onChange(value) {
-			// 总开关关着时按钮必须落回关闭态，避免「按钮亮着但锁定不生效」
+			// 总开关关着时按钮必须落回关闭态，避免「按钮亮着但锁定不生效」（不改设置项、不落盘）
 			if (value && !Settings.get('community_axis_lock_own_transform')) {
 				BarItems.position_slider_local_axis_lock.value = false;
 				BarItems.position_slider_local_axis_lock.updateEnabledState();
@@ -2492,12 +2494,14 @@ BARS.defineActions(function() {
 	// 反馈#383：尺寸的自身轴锁定——开启后三根尺寸滑条与视口里的尺寸 gizmo 都沿「第一个选中」对象的自身轴缩放，
 	// 每个方块只改自己的厚度、位置不动（与位置/旋转的锁定同一参考口径）。
 	// 开关本体是设置项 community_size_axis_lock（设置 → 社区版功能），这里只是它的同名工具条按钮：
-	// linked_setting 让按钮与设置双向同步，滑条层与 gizmo 层读的是同一个值。
+	// 反馈#402：按钮标题/描述用自己的短文案；反馈#403：按钮只切「锁/不锁」，不回写设置项（设置项是总闸）。
 	new Toggle('size_slider_local_axis_lock', {
+		name: 'action.size_slider_local_axis_lock',
+		description: 'action.size_slider_local_axis_lock.desc',
 		icon: 'lock',
+		default: !!Settings.get('community_size_axis_lock'),
 		category: 'transform',
-		linked_setting: 'community_size_axis_lock',
-		condition: () => ((getSmartInstanceTransformGroup() || (Outliner.selected[0] && (Outliner.selected[0].getTypeBehavior('resizable') || Outliner.selected[0].getTypeBehavior('scalable')))) && Modes.edit),
+		condition: () => Settings.get('community_size_axis_lock') && ((getSmartInstanceTransformGroup() || (Outliner.selected[0] && (Outliner.selected[0].getTypeBehavior('resizable') || Outliner.selected[0].getTypeBehavior('scalable')))) && Modes.edit),
 	})
 	//Inflate
 	new NumSlider('slider_inflate', {
@@ -2768,11 +2772,13 @@ BARS.defineActions(function() {
 	slider_vector_rotation.forEach(slider => slider.slider_vector = slider_vector_rotation);
 
 	let toggle_rotation_axis_lock = new Toggle('rotation_slider_local_axis_lock', {
+		name: 'action.rotation_slider_local_axis_lock',
+		description: 'action.rotation_slider_local_axis_lock.desc',
 		icon: 'lock',
-		default: false,
+		default: !!Settings.get('community_axis_lock_own_transform'),
 		category: 'transform',
-		// 与位置锁共用 community_axis_lock_own_transform（见上方 toggle_pos_axis_lock 的说明）
-		linked_setting: 'community_axis_lock_own_transform',
+		// 与位置锁共用同一个功能总闸 community_axis_lock_own_transform（见上方 toggle_pos_axis_lock 的说明）；
+		// 反馈#403：两个按钮各自独立切锁，都不回写该设置项
 		condition: () => !!Settings.get('community_axis_lock_own_transform') && (Modes.edit || Modes.pose) && !!getRotationObjects(),
 		onChange(value) {
 			if (value && !Settings.get('community_axis_lock_own_transform')) {

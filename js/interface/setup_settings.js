@@ -484,13 +484,14 @@ function setupSettings() {
 	// 组/方块的自身轴缩放；每个方块只改自己沿该轴的厚度、厚度围绕自身中心变化，方块之间不移动（方案②）。
 	// 关闭（默认）= 上游行为：沿 gizmo/模型坐标轴缩放。生效点见 transform.js resizeOnAxis()（滑条层）
 	// 与 transform/edit_transform.js 的 resize_tool.onMove 锁分支（gizmo 层），两层读同一个值。
-	// 工具条上与它同名的锁按钮是 BarItems.size_slider_local_axis_lock（linked_setting 双向同步）。
+	// 工具条上与它同名的锁按钮是 BarItems.size_slider_local_axis_lock（反馈#403：按钮不再反写本开关，
+	// 这里只做「设置 → 按钮」单向同步，不落盘）。
 	new Setting('community_size_axis_lock', {category: 'community', value: false, onChange(value) {
-		// 设置对话框里改值时立即同步到工具条按钮（按钮自身点击的反向同步由 Toggle.linked_setting 负责）
 		if (typeof BarItems !== 'undefined' && BarItems.size_slider_local_axis_lock) {
 			BarItems.size_slider_local_axis_lock.value = !!value;
 			if (typeof BarItems.size_slider_local_axis_lock.updateEnabledState === 'function') BarItems.size_slider_local_axis_lock.updateEnabledState();
 		}
+		if (typeof BARS !== 'undefined') BARS.updateConditions();
 	}});
 	// 反馈#303：「跟随」空间模式（#275/#281/#290/#294）做成社区版开关，默认关闭。
 	// 关闭时移动/旋转工具栏的下拉里不出现「跟随」、已选中的跟随态回落全局、跟随源清空；
@@ -590,7 +591,9 @@ function setupSettings() {
 		applyPixelGridFollowRotation(!!value);
 	}});
 	// 自身位置/旋转轴锁定：默认关闭。两个工具条 Toggle（position_slider_local_axis_lock /
-	// rotation_slider_local_axis_lock）以 linked_setting 共用本开关，因此按钮状态恒与设置一致；
+	// rotation_slider_local_axis_lock）各自独立表示「锁/不锁」，只做「设置 → 按钮」单向同步；
+	// 反馈#403：以前它们以 linked_setting 反写本开关并 saveLocalStorages()，点按钮取消锁定就把功能
+	// 持久化成关、入口随即消失，故反写通道已去掉（本开关只是功能总闸）。
 	// 读取点（transform.js 的 rotate90 自身轴锁帧、getAxisLockReference、位置/旋转滑条与
 	// edit_transform.js gizmo）统一经 axisLockActive() 读同一个值，关闭时一律视为未锁定。
 	new Setting('community_axis_lock_own_transform', {category: 'community', value: false, onChange(value) {
@@ -598,12 +601,8 @@ function setupSettings() {
 		['position_slider_local_axis_lock', 'rotation_slider_local_axis_lock'].forEach(id => {
 			let toggle = BarItems[id];
 			if (!toggle) return;
-			if (!value && toggle.value) {
-				toggle.value = false;
-				toggle.updateEnabledState();
-			} else {
-				toggle.updateEnabledState();
-			}
+			toggle.value = !!value;
+			toggle.updateEnabledState();
 		});
 		if (typeof BARS !== 'undefined') BARS.updateConditions();
 	}});

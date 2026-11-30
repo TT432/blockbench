@@ -188,7 +188,7 @@
 	"settings.community_group_paint": "繪畫",
 	"settings.community_group_paint.desc": "繪畫相關社群版功能的總開關。關閉時組內功能全部暫時失效（各成員自身的開關狀態保留，重新開啟後恢復）。",
 	"settings.community_size_axis_lock": "尺寸：鎖定到自身軸",
-	"settings.community_size_axis_lock.desc": "開啟後，元素面板的尺寸滑條與視口裡的尺寸 gizmo 都沿「第一個選中」的組或方塊的自身軸縮放，而不是模型座標軸：每個方塊只改自己沿該軸的厚度，厚度圍繞自身中心變化，方塊之間不移動。關閉（預設）時按原版行為，沿 gizmo / 模型座標軸縮放。",
+	"settings.community_size_axis_lock.desc": "開啟後，尺寸滑條與視口尺寸 gizmo 沿第一個選中元素的自身軸縮放。",
 	"settings.community_macro_library": "巨集庫（記住匯入過的巨集檔案）",
 	"settings.community_macro_library.desc": "社群版功能。在巨集錄製面板頂部列出匯入或儲存過的巨集檔案：可展開檢視裡面的步驟，點名稱把該巨集載入面板用於回放；桌面端按檔案路徑記住，下次啟動自動重新讀取，檔案被移走的條目跳過。預設關閉：關閉時不讀取任何巨集檔案、面板也不顯示巨集庫區塊（原版行為）。",
 	"settings.community_smart_object": "智慧物件",
@@ -220,7 +220,7 @@
 	"settings.community_pixel_grid_follow_rotation": "像素網格跟隨旋轉",
 	"settings.community_pixel_grid_follow_rotation.desc": "社群版功能。方塊/網格上的像素網格按元素目前的旋轉姿態繪製，「旋轉歸零」後立即復位，不會停在舊姿態。預設關閉：網格保持建立時的姿態，直到元素的幾何或變換被重建才更新（原版行為）。",
 	"settings.community_axis_lock_own_transform": "自身位置/旋轉軸鎖定",
-	"settings.community_axis_lock_own_transform.desc": "社群版功能。位置列與旋轉列多出軸鎖定按鈕：開啟後滑桿與視埠 gizmo 沿「首個所選方塊/群組」的自身軸生效，多選物件的自身軸不一致時也能統一參考。兩個按鈕共用這一個開關，按鈕狀態恆與設定一致。預設關閉：兩個按鈕不可用、鎖定行為不生效（原版行為）。",
+	"settings.community_axis_lock_own_transform.desc": "開啟後，位置列與旋轉列的軸鎖定按鈕沿第一個選中元素的自身軸生效。",
 	"settings.community_mirror_paint_axis_plane": "鏡像繪畫：軸面對稱",
 	"settings.community_mirror_paint_axis_plane.desc": "社群版功能。鏡像繪畫對話框多出「軸面對稱」選項：按視埠右上角「翻轉軸面」面板的軸面偏移鏡像落點，而不是固定用模型中心線。預設關閉：該選項不出現，鏡面一律取模型中心線（原版行為）。",
 	"settings.community_mirror_paint_physical": "鏡像繪畫：物理鏡像（世界空間）",
@@ -2926,5 +2926,11 @@
 	"preview_model.minecraft_crafting_table": "Minecraft Crafting Table",
 	"dialog.extrude.animated": "Animated Texture",
 	"dialog.scale.box_uv_warning_required": "Scaling cubes that use Box UV may break the UV mapping. Instead, try to scale your model during implementation, or use Inflate.",
-	"menu.color_picker.picker_type.wheel_static": "Wheel (Static)"
+	"menu.color_picker.picker_type.wheel_static": "Wheel (Static)",
+	"action.position_slider_local_axis_lock": "自身位置軸鎖定",
+	"action.position_slider_local_axis_lock.desc": "開啟後，位置滑桿按首個所選方塊或群組的自身軸移動所有選中元素。",
+	"action.rotation_slider_local_axis_lock": "自身旋轉軸鎖定",
+	"action.rotation_slider_local_axis_lock.desc": "開啟後，旋轉滑桿按首個所選方塊或群組的自身軸旋轉所有選中元素。",
+	"action.size_slider_local_axis_lock": "自身尺寸軸鎖定",
+	"action.size_slider_local_axis_lock.desc": "開啟後，尺寸滑桿按首個所選方塊或群組的自身軸縮放所有選中元素。"
 }
