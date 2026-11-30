@@ -1705,6 +1705,8 @@ Interface.definePanels(function() {
 					let affected = [];
 					let key = e1.target.getAttribute('toggle');
 					let previous_values = {};
+					// 反馈#400：级联隐藏后，再点恢复时按各自原值还原（不是一律置 true）
+					let target_values = {};
 					let value = original[key];
 					let toggle_config = Outliner.buttons[key];
 					value = (typeof value == 'number') ? (value+1) % 3 : !value;
@@ -1729,11 +1731,13 @@ Interface.definePanels(function() {
 								
 							} else if (!affected.includes(node) && (!node.isEffectivelyLocked() || lockedEditable(key))) {
 								let new_affected = [node];
-								// 社区版开关（默认关闭，两者互不影响）：
-								// community_group_hide_cascade → 眼睛级联隐藏后代；community_group_lock_cascade → 锁级联写入后代。
-								// 关闭时只改被点这一行的标志（原版语义：组自身标志仍经场景图隐藏/锁定整棵子树）。
+								// 反馈#400：眼睛级联不再挂在社区开关后面。community_group_hide_cascade 默认关闭时
+								// 旧实现只翻转被点那一行的标志，且下面的 Canvas.updateView 没传 groups，组骨骼的
+								// 可见性压根没刷新——表现就是「点了组的眼睛，组下块完全不动」。
+								// 该开关现在只决定「再点恢复时是否保留后代原有的隐藏状态」：
+								// 默认关 = 按各自原值还原（不破坏个别元素原本的隐藏）；开 = 一律恢复为可见。
 								let cascade_allowed = key === 'visibility'
-									? !!Settings.get('community_group_hide_cascade')
+									? true
 									: key === 'locked'
 										? !!Settings.get('community_group_lock_cascade')
 										: true;
@@ -1741,11 +1745,11 @@ Interface.definePanels(function() {
 									// 反馈#154：隐藏组必须把全部后代（子组/子块/定位器/骨骼标记…）一并隐藏，
 									// 与上游一致级联改写后代标志（后代仍可再单独打开）。
 									if (toggle_config.change_children != false && cascade_allowed) {
-										node.forEachChild(node => {
+										node.forEachChild(child => {
 											// 反馈#254：锁定后代不随组级联改写标志。
 											// 反馈#260：锁定键必须例外——锁定组时会把 locked 写进全部后代，
 											// 解锁时若仍按「有效锁定」过滤，后代标志永远清不掉（只能逐个手动解锁）。
-											if (node.buttons.find(b => b.id == key) && (!node.isEffectivelyLocked() || lockedEditable(key))) new_affected.push(node)
+											if (child.buttons.find(b => b.id == key) && (!child.isEffectivelyLocked() || lockedEditable(key))) new_affected.push(child)
 										});
 									}
 								} else if (node.selected && Outliner.selected.length > 1) {
@@ -1753,17 +1757,39 @@ Interface.definePanels(function() {
 										if (el.buttons.find(b => b.id == key) && (!el.isEffectivelyLocked() || lockedEditable(key))) new_affected.safePush(el);
 									})
 								}
+								if (key === 'visibility' && new_affected.length > 1) {
+									// 反馈#400：隐藏时记下每个后代的原值，恢复时逐个还原。
+									if (value === false) {
+										let memory = {};
+										new_affected.forEach(child => { memory[child.uuid] = child.visibility !== false; });
+										node.visibility_cascade_memory = memory;
+									} else if (!Settings.get('community_group_hide_cascade')) {
+										let memory = node.visibility_cascade_memory || {};
+										node.visibility_cascade_memory = null;
+										new_affected.forEach(child => {
+											if (child !== node && child.uuid in memory) target_values[child.uuid] = memory[child.uuid];
+										});
+									} else {
+										node.visibility_cascade_memory = null;
+									}
+								}
 								new_affected.forEach(node => {
 									affected.push(node);
 									previous_values[node.uuid] = node[key];
-									node[key] = value;
+									node[key] = (node.uuid in target_values) ? target_values[node.uuid] : value;
 									if (key == 'mirror_uv' && node.preview_controller.updateUV) node.preview_controller.updateUV(node);
 								})
 								// Update
 								if (key == 'visibility') {
-									// 锁定后代不在 affected 里，但 GroupPreviewController.updateVisibility
-									// 会 forEachChild 重算全部后代的 mesh 可见性，无需在此展开。
-									Canvas.updateView({elements: affected, element_aspects: {visibility: true}});
+									// 反馈#400：组必须走 groups 通道，否则 GroupPreviewController.updateVisibility
+									// 从不被调用（旧实现的注释就是这么误判的），组的显隐标志翻转在视口里没有反应。
+									// 锁定后代不在 affected 里，但该控制器会 forEachChild 重算全部后代的 mesh 可见性。
+									Canvas.updateView({
+										elements: affected.filter(node => !(node instanceof Group)),
+										groups: affected.filter(node => node instanceof Group),
+										element_aspects: {visibility: true},
+										group_aspects: {visibility: true},
+									});
 								}
 								if (key == 'locked') updateSelection();
 							}
@@ -1780,7 +1806,8 @@ Interface.definePanels(function() {
 								mirror_modeling: false
 							})
 							affected.forEach(node => {
-								node[key] = value;
+								// 反馈#400：恢复方向同样是逐节点目标值，不能一律写 value
+								node[key] = (node.uuid in target_values) ? target_values[node.uuid] : value;
 								if (key == 'shade') node.updateElement();
 							})
 							Undo.finishEdit(`Toggle ${key} property`)
