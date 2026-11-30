@@ -424,16 +424,30 @@ export const SmartCopyGroup = {
 	},
 
 	/**
-	 * 反馈#393：属性链接状态按「该节点所在的那条链接」判定。
+	 * 反馈#393（第四次复报）：一条链接的属性链接是否仍连着。
+	 *
+	 * 口径变化：**断开属性链接即整条链接不再同步**——几何、结构（新建/移动/删除）与组级属性
+	 * 一起停，恢复链接后照旧。上一轮只停了组级属性、内容仍走镜像回填，可镜像基准依赖两侧成员根
+	 * 的相对位置：断开后用户把某一侧挪开/转过，基准与用户预期不符，于是「在 A 组内改内容，
+	 * B 组里的块跟着被改写/错位」（用户复报的现象）。断开后不再有任何回填，就不可能错位。
+	 *
+	 * 同一链接内部成员状态不一致（部分断开）时仍按「整条不链接」处理。
+	 */
+	linkContentLinked(id: UUID): boolean {
+		if (!id) return this.edit_attrs_linked;
+		let members = membersOf(id);
+		return members.length ? members.every(member => attrsLinked(member)) : this.edit_attrs_linked;
+	},
+
+	/**
+	 * 反馈#393：属性链接状态按「该节点所在的那条链接」判定（不传链接 id 的调用方走这里）。
 	 * 原先用一个编辑级的全局布尔，任一链接断开就把整次编辑标成「属性未链接」，于是同时存在
 	 * 多条独立链接时，其它仍连着的链接也一起失效（实测 2 / R6）。
-	 * 保留原语义：同一链接内部成员状态不一致（部分断开）时，整条链接仍按「属性不链接」处理。
 	 */
 	linkAttrsLinked(node: OutlinerNode): boolean {
 		let root = memberRootOf(node);
 		if (!root) return this.edit_attrs_linked;
-		let members = membersOf(linkId(root));
-		return members.length ? members.every(member => attrsLinked(member)) : this.edit_attrs_linked;
+		return this.linkContentLinked(linkId(root));
 	},
 
 	/** 该组所在链接的全部成员（旧工程的成对 `smart_mirror` 在这里就地迁移成链接 id） */
@@ -604,6 +618,8 @@ export const SmartCopyGroup = {
 		// 成员根本身是本次编辑新造出来的（Ctrl+D 复制成员成链）：它的内容是那一份副本的，
 		// 不该同时往老成员里再塞一遍。成员根在结构快照里 ⇒ 是本次编辑前就存在的成员。
 		if (!this.pre_paths.has(root.uuid)) return false;
+		// 反馈#393 第四次复报：断开的链接不往对侧新建副本（断开后两侧内容互不影响）
+		if (!this.linkContentLinked(linkId(root))) return false;
 		let members = this.edit_links.get(linkId(root));
 		if (!members) return false;
 		let path = nodePath(node, root);
@@ -644,6 +660,8 @@ export const SmartCopyGroup = {
 			let old_root = this.pre_roots.get(uuid);
 			if (!old_root) continue;
 			let link_id = linkId(old_root);
+			// 反馈#393 第四次复报：断开的链接不再重放对侧的位置结构改动
+			if (!this.linkContentLinked(link_id)) continue;
 			let members = this.edit_links.get(link_id);
 			if (!members) continue;
 			let root = memberRootOf(node);
@@ -700,6 +718,8 @@ export const SmartCopyGroup = {
 		if (!this.pre_index || !this.edit_links) return false;
 		let changed = false;
 		for (let [id, index] of this.pre_index) {
+			// 反馈#393 第四次复报：断开的链接不再联动删除对侧内容
+			if (!this.linkContentLinked(id)) continue;
 			let members = this.edit_links.get(id) ?? membersOf(id);
 			for (let [key, node] of [...index]) {
 				let separator = key.indexOf('|');
@@ -759,6 +779,8 @@ export const SmartCopyGroup = {
 			if (!node || !isInTree(node)) continue;
 			let root = memberRootOf(node);
 			if (!root) continue;
+			// 反馈#393 第四次复报：断开的链接不参与结构重放
+			if (!this.linkContentLinked(linkId(root))) continue;
 			let new_path = nodePath(node, root);
 			if (!new_path || pathsEqual(old_path, new_path)) continue;
 			moved.add(uuid);
@@ -766,6 +788,7 @@ export const SmartCopyGroup = {
 		for (let members of this.edit_links.values()) {
 			for (let member of members) {
 				if (!isInTree(member)) continue;
+				if (!this.linkContentLinked(linkId(member))) continue;
 				let walk = (parent: Group) => {
 					for (let child of parent.children) {
 						if (!this.pre_paths.has(child.uuid)) {
@@ -793,8 +816,8 @@ export const SmartCopyGroup = {
 	 */
 	syncStructure(aspects: UndoAspects, edited_elements: Set<UUID>, edited_groups: Set<UUID>): boolean {
 		if (!this.edit_links || !this.pre_paths) return false;
-		// 注意：不能因为「断开属性链接 + 组级编辑」就整段跳过——断开只关掉位移/旋转/重命名，
-		// 删除、剪切、拖入仍然是结构变化，必须继续同步（复报第 3 轮②）
+		// 反馈#393 第四次复报：口径改为「断开属性链接 = 该链接整条不同步」，因此结构同步也逐链接
+		// 按 `linkContentLinked` 跳过（早前断开只关掉组级属性，删除/剪切/拖入必须继续同步）。
 		let created = this.created_nodes ?? new Set<UUID>();
 		let changed = this.mirrorDeletedNodes(aspects);
 
@@ -1091,6 +1114,9 @@ export const SmartCopyGroup = {
 
 		if (aspects.elements) {
 			for (let element of aspects.elements.slice()) {
+				// 反馈#393 第四次复报：断开的链接干脆不登记对侧配对（不写 smart_pair、不写 pre 快照），
+				// finishEdit 的几何同步因此整体跳过——断开后两侧内容互不影响。
+				if (!this.linkAttrsLinked(element)) continue;
 				let counterparts = this.equivalents(element).filter(node => node instanceof OutlinerElement) as OutlinerElement[];
 				if (!counterparts.length) continue;
 				let cached = MirrorModeling.cached_elements[element.uuid] ??= {} as MirrorModelingCachedData;
@@ -1109,6 +1135,8 @@ export const SmartCopyGroup = {
 		}
 		if (aspects.groups) {
 			for (let group of aspects.groups.slice()) {
+				// 反馈#393 第四次复报：断开的链接不为对侧组登记配对与 pre 快照（同上）
+				if (!this.linkAttrsLinked(group)) continue;
 				let counterparts = this.equivalents(group).filter(node => node instanceof Group) as Group[];
 				if (!counterparts.length) continue;
 				let cached = MirrorModeling.cached_elements[group.uuid] ??= {} as MirrorModelingCachedData;
@@ -1175,6 +1203,10 @@ export const SmartCopyGroup = {
 
 		if (aspects.elements) {
 			for (let element of aspects.elements.slice()) {
+				// 反馈#393 第四次复报：断开属性链接后，这条链接的内容编辑整体不再映射——删除联动、
+				// 几何回填、祖先组同步全部跳过（不然对侧的块会按两侧成员根的相对位置被改写/错位）。
+				// 未断开时该判定恒为真，下面所有分支与旧版逐位一致。
+				if (!this.linkAttrsLinked(element)) continue;
 				if (!Outliner.elements.includes(element)) {
 					// 源被删除：其它成员的同一位置节点一起删除（副本同样进 undo，可一起撤销）
 					for (let counterpart of this.equivalents(element)) {
@@ -1247,15 +1279,14 @@ export const SmartCopyGroup = {
 				if (!edited_groups.has(group.uuid)) continue;
 				for (let partner of partners) {
 					if (edited_groups.has(partner.uuid)) continue;
-					// 第 4 点：断开属性链接后位移/旋转/重命名不再映射，组内容仍然同步。
-					// 反馈#305 复报第 4 轮③：只有「成员根」受链接状态约束；成员里的子组是内容，
-					// 断开链接后调整它仍要同步到对侧子组（否则对面完全不动）。
+					// 第 4 点 / 反馈#393 第四次复报：断开属性链接后这条链接整段不同步——
+					// 成员根的位移/旋转/缩放/改名不再映射，**组内容（成员内的子组）也不再映射**。
+					// 上一轮只在「成员根」上拦，子组仍按内容同步，于是断开后在 A 组内改动会被
+					// 按两侧成员根的相对位置回填到 B，用户看到的就是「内容映射出错」。
 					let source_link = memberLinkOf(group);
 					let partner_link = memberLinkOf(partner);
 					if (!source_link || !partner_link || source_link.id !== partner_link.id) continue;
-					let source_is_root = memberRootOf(group) === group;
-					let partner_is_root = memberRootOf(partner) === partner;
-					if ((source_is_root || partner_is_root) && (!source_link.linked || !partner_link.linked)) continue;
+					if (!source_link.linked || !partner_link.linked) continue;
 					// 反馈#305 后续②：属性链接断开时移动成员根，整棵成员冻结——包括其中的子组。
 					// 少了这一条时，成员根被移动后子组仍在 aspects.groups 里，会以「组内内容」
 					// 的名义同步到对侧，对侧就成了「根组不动、子组单独飞过去」（复报第 4 轮②）。
@@ -1294,6 +1325,8 @@ export const SmartCopyGroup = {
 				if (this.created_nodes?.has(uuid) || edited_groups.has(uuid)) continue;
 				let root = memberRootOf(group);
 				if (!root || root === group) continue;
+				// 反馈#393 第四次复报：断开的链接连子组内容也不补同步（与上面的组循环同口径）
+				if (!this.linkAttrsLinked(group)) continue;
 				if (frozen_members.has(root.uuid)) continue;
 				for (let partner of this.equivalents(group).filter(node => node instanceof Group) as Group[]) {
 					if (!isInTree(partner) || changed_groups.has(partner.uuid) || edited_groups.has(partner.uuid)) continue;
