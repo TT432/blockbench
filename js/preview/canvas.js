@@ -690,8 +690,12 @@ export const Canvas = {
 		Canvas.coloredSolidMaterials.forEach(function(mat) {
 			mat.side = side
 		})
+		// 反馈#401：无贴图的纯色面（走 getEmptyMaterial → emptyMaterials 的标记色材质）没有贴图、
+		// 也就没有可继承的渲染面语义，始终双面可见。这里若跟随 side，Java 方块（Format.render_sides
+		// 'front'）里逐面设色的块从背面会被整面剔除。贴图材质（tex.getMaterial()）与格式/设置级
+		// render_sides 的语义不受影响。
 		Canvas.emptyMaterials.forEach(function(mat) {
-			mat.side = side
+			mat.side = THREE.DoubleSide
 		})
 	},
 	updatePositions(leave_selection) {
