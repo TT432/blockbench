@@ -201,7 +201,8 @@ new TransformerModule('edit', {
 		} else {
 			delete Transformer.rotation_ref;
 		}
-		if (axis_lock_reference) {
+		// 反馈#383：尺寸 gizmo 的三轴外观不变（保持上面按 rotation_object 取的朝向），锁定只作用于 onMove 的缩放分支。
+		if (axis_lock_reference && Toolbox.selected.id !== 'resize_tool') {
 			Transformer.rotation_ref = axis_lock_reference.mesh;
 		}
 		return true;

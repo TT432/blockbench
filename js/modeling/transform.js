@@ -1095,8 +1095,11 @@ export function axisLockActive(toggle) {
 /** #220：锁定生效时的参考元素（首个所选方块或组）；开关关闭或不在自身空间时为 undefined。 */
 export function getAxisLockReference(tool_id = Toolbox.selected?.id) {
 	let toggle = getAxisLockToggle(tool_id);
-	// 社区版开关关闭时一律视为未锁定（尺寸锁不受它影响：那个锁有自己的设置项）
-	if (!toggle || !toggle.value || !axisLockActive(toggle)) return;
+	// 社区版开关关闭时一律视为未锁定
+	if (!toggle || !toggle.value) return;
+	// 反馈#383（修复）：尺寸锁是独立设置 community_size_axis_lock，只校验它自己按钮的 value，
+	// 不再被位置/旋转总闸 community_axis_lock_own_transform 拦住（否则必须同时打开位置/旋转锁，尺寸 gizmo 的锁才生效）。
+	if (tool_id !== 'resize_tool' && !axisLockActive(toggle)) return;
 	// 反馈#383：尺寸 gizmo 的朝向本来就恒取首个所选对象的自身帧（见 edit_transform.js 的 resize 分支），
 	// 「变换空间」下拉对 resize 没有实际作用，因此锁不按空间闸门，直接以首个所选对象为参考。
 	if (tool_id !== 'resize_tool') {
