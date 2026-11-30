@@ -237,9 +237,28 @@ export class Collection {
 	 * #86：是否正处于「仅显示该集合」的独显状态
 	 */
 	isIsolated(): boolean {
-		let members = new Set(this.getAllChildren());
+		let members = this.getIsolatedVisibleNodes();
 		let nodes = [...Group.all, ...Outliner.elements].filter(node => typeof node.visibility == 'boolean');
 		return nodes.length > 0 && nodes.every(node => node.visibility === members.has(node));
+	}
+	/**
+	 * 反馈#406：独显时必须保持可见的节点 = 集合成员 ∪ 成员的祖先节点。
+	 * community_group_hide_cascade 默认关闭时，祖先组的 visibility=false 会在场景图层面把整棵
+	 * 子树的 mesh 一并隐藏（`js/outliner/types/group.js` updateVisibility 按组自身标志设置骨骼
+	 * 可见性），独显只把成员自己的标志置 true 是看不到的——表现为「独显后视口完全空白」。
+	 * 让成员的祖先链保持打开，成员才真的出现在视口里；「父隐藏则子隐藏」的普通语义不受影响
+	 * （这里只在独显期间临时改写标志，退出独显即恢复）。
+	 */
+	getIsolatedVisibleNodes(): Set<OutlinerNode> {
+		let nodes = new Set<OutlinerNode>(this.getAllChildren());
+		for (let node of [...nodes]) {
+			let parent = node.parent;
+			while (parent instanceof OutlinerNode) {
+				if (typeof parent.visibility == 'boolean') nodes.add(parent);
+				parent = parent.parent;
+			}
+		}
+		return nodes;
 	}
 	/**
 	 * #86：一键独显——只显示集合成员；已独显时再次调用恢复全部显示
@@ -247,7 +266,7 @@ export class Collection {
 	 */
 	isolateVisibility(): void {
 		if (!Settings.get('community_collection_solo')) return;
-		let members = new Set(this.getAllChildren());
+		let members = this.getIsolatedVisibleNodes();
 		let include_locked = !settings.community_lock_blocks_visibility.value;
 		let groups = Group.all.filter(node => typeof node.visibility == 'boolean' && (include_locked || !node.isEffectivelyLocked()));
 		let elements = Outliner.elements.filter(node => typeof node.visibility == 'boolean' && (include_locked || !node.isEffectivelyLocked()));
