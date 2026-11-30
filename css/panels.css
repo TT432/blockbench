@@ -1464,15 +1464,19 @@
 	.keyframe_data_point {
 		display: flex;
 		flex-direction: column;
-		max-height: 250px;
-		/* 反馈#394：单个数据点也必须能压缩并在自身范围内滚动，长表达式不能撑破
-		   max-height 后盖住相邻面板 */
+		/* 反馈#394（复报）：数据点本身不再做滚动区。它自带 overflow 时，长表达式先在
+		   这里多出一条横向滚动条（行高 30→40），滚动条又跟着内容一起长高；滚动统一
+		   交给下面的 ul.list，行高恒定、面板高度不随内容变化。 */
+		max-height: none;
 		min-height: 0;
-		overflow-y: auto;
+		overflow: visible;
 	}
 	#panel_keyframe .bar.flex {
 		height: auto;
 		min-height: 30px;
+		/* 长 molang 表达式把整行撑到内容宽度，由 ul.list 横滚（见下方 .list 一段） */
+		width: max-content;
+		min-width: 100%;
 	}
 	#panel_keyframe .bar.flex label {
 		padding: 3px 8px;
@@ -1494,39 +1498,38 @@
 		flex-shrink: 1;
 	}
 	#panel_keyframe .list {
-		/* 反馈#394：单数据点时模板曾内联 overflow:visible，把整条裁剪链废掉，
-		   长内容直接画到下方面板上。这里统一成滚动区，单/多数据点行为一致。 */
+		/* 反馈#394（复报）：关键帧列表自身就是唯一滚动区——纵向超出时纵向滚，
+		   长 molang 表达式撑宽行时横向滚，滚动条落在列表底边而不是每行行底。 */
 		min-height: 0;
 		max-height: 260px;
-		overflow-y: auto;
+		overflow: auto;
 		background-color: transparent;
 	}
-	/* 反馈#394：关键帧面板内容（长 molang 表达式）只在自身区域内滚动。
+	/* 行内 molang 编辑器不再自带横向滚动条：pre 按内容宽度排版，滚动条上移给列表。
+	   否则每条长表达式都给行加一条 10px 的横滚条，行高 30→40，面板被内容顶高。 */
+	#panel_keyframe .bar.flex > .prism-editor-component {
+		width: max-content;
+	}
+	#panel_keyframe .molang_input .prism-editor-wrapper {
+		overflow: hidden;
+	}
+	#panel_keyframe .molang_input pre {
+		width: max-content;
+	}
+	/* 反馈#394（复报）：关键帧面板内容（长 molang 表达式）只在自身区域内滚动。
 	   容器高度默认仍由内容决定（min-height 保持 auto → 短内容的高度与观感不变），
-	   这里只补齐 .panel → .panel_vue_wrapper 之间的 min-height:0。一旦容器高度
-	   被外部固定住（拖动分隔条 → .fixed_height、浮动窗口、顶/底槽位），这一层
-	   就变成滚动区并裁剪，内容只能在面板盒子内滚动，绝不再画到相邻面板上。 */
+	   但 .panel 一律裁掉溢出、.panel_vue_wrapper 一律改成滚动区。上一版只在
+	   fixed_height/floating/顶底槽位里裁剪，普通侧栏里 .panel 有 min-height:0 却没有
+	   overflow，被压缩时内容（行底横滚条 + 最后一行）直接画到下方面板标题上。 */
 	.panel_container[panel_id="keyframe"] > .panel {
-		min-height: 0;
-	}
-	.panel_container[panel_id="keyframe"] > .panel > .panel_vue_wrapper {
-		min-height: 0;
-	}
-	.panel_container[panel_id="keyframe"].fixed_height > .panel,
-	.panel_container[panel_id="keyframe"].floating > .panel,
-	#top_slot > .panel_container[panel_id="keyframe"] > .panel,
-	#bottom_slot > .panel_container[panel_id="keyframe"] > .panel {
 		flex: 1 1 auto;
 		min-height: 0;
 		overflow: hidden;
 	}
-	.panel_container[panel_id="keyframe"].fixed_height > .panel > .panel_vue_wrapper,
-	.panel_container[panel_id="keyframe"].floating > .panel > .panel_vue_wrapper,
-	#top_slot > .panel_container[panel_id="keyframe"] > .panel > .panel_vue_wrapper,
-	#bottom_slot > .panel_container[panel_id="keyframe"] > .panel > .panel_vue_wrapper {
+	.panel_container[panel_id="keyframe"] > .panel > .panel_vue_wrapper {
 		flex: 1 1 auto;
 		min-height: 0;
-		overflow-y: auto;
+		overflow: auto;
 	}
 	#keyframe_bar_effect .tool {
 		padding-top: 3px;
