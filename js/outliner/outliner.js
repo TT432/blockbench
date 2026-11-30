@@ -1333,7 +1333,7 @@ BARS.defineActions(function() {
 		icon: 'filter_list',
 		category: 'edit',
 		keybind: new Keybind({key: 'f', ctrl: true}),
-		condition: () => Modes.edit || Modes.paivnt,
+		condition: () => Modes.edit || Modes.paint,
 		click: function(event, options) {
 			let color_options = {
 				'-1': 'generic.all'
@@ -1373,17 +1373,22 @@ BARS.defineActions(function() {
 					if (formData.mode == 'new' || formData.mode == 'in_selection') {
 						Outliner.selected.empty();
 					}
-					let selected_groups = Group.multi_selected;
+					// 反馈#405：必须复制一份。`Group.multi_selected` 与 `group.unselect()` 是同一个数组，
+					// 原地清空后 `selected_groups` 恒为空——旧实现把它当搜索结果返回，集合「添加过滤器」
+					// 永远拿不到组/骨骼（骨骼在 Blockbench 里就是 Group）。
+					let selected_groups = Group.multi_selected.slice();
 					if (selected_groups.length) {
 						selected_groups.forEach(group => group.unselect());
 					}
-					var name_seg = formData.name.toUpperCase()
-					var tex_seg = formData.texture.toLowerCase()
+					var name_seg = (formData.name || '').toUpperCase()
+					var tex_seg = (formData.texture || '').toLowerCase()
 				
 					let array = Outliner.elements.slice();
 					if (formData.group && selected_groups.length) {
 						array = [];
-						group.multiSelect();
+						// 上游这里写的是裸 `group.multiSelect()`（`group` 在该作用域未定义，直接抛 ReferenceError），
+						// 勾上「In Selected Group」后过滤按钮一点就失效；这里按已选组逐个重选。
+						selected_groups.forEach(group => group.multiSelect());
 						for (let group of selected_groups) {
 							group.forEachChild(child => array.safePush(child), OutlinerElement, false);
 						}
@@ -1415,12 +1420,44 @@ BARS.defineActions(function() {
 							Outliner.selected.safePush(obj);
 						}
 					})
+					// 反馈#405：名称过滤同时匹配组/骨骼名（骨骼 = Group，名字不在 Outliner.elements 里，
+					// 旧实现只用元素名过滤，骨骼关键词永远匹配不到）。命中的组随 returnResult 一起返回，
+					// 集合的「添加过滤器」才能把骨骼/组加进集合内容。
+					let matched_groups = [];
+					if (name_seg && formData.type == 'all') {
+						let group_array = Group.all.slice();
+						if (formData.group && selected_groups.length) {
+							group_array = selected_groups.slice();
+							selected_groups.forEach(group => {
+								group.forEachChild(child => group_array.safePush(child), Group, false);
+							});
+						}
+						if (formData.mode == 'in_selection' || formData.mode == 'remove') {
+							group_array = group_array.filter(group => group.selected);
+						}
+						group_array.forEach(group => {
+							if (group.name.toUpperCase().includes(name_seg) === false) return;
+							if (formData.mode == 'remove') {
+								group.unselect(false);
+								return;
+							}
+							if (!matched_groups.includes(group)) matched_groups.push(group);
+						})
+					}
 					updateSelection()
 					if (options && options.returnResult) {
-						options.returnResult({elements: Outliner.selected, groups: selected_groups});
+						// 反馈#405：有结果回调（集合「添加过滤器」）时不要顺带改动大纲选中态——
+						// multiSelect() 会把组的子孙也塞进 Outliner.selected，那些元素会被当成额外结果
+						// 重复加进集合内容。这里只把命中的组交给回调。
+						let result_groups = selected_groups.slice();
+						matched_groups.forEach(group => { if (!result_groups.includes(group)) result_groups.push(group); });
+						options.returnResult({elements: Outliner.selected, groups: result_groups});
 
-					} else if (Outliner.selected.length) {
-						Outliner.selected[0].showInOutliner()
+					} else {
+						// 普通「选择」路径：命中的组/骨骼真的选中，用户能看到结果。
+						matched_groups.forEach(group => group.multiSelect());
+						updateSelection()
+						if (Outliner.selected.length) Outliner.selected[0].showInOutliner()
 					}
 				}
 			}).show()

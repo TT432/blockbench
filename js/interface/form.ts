@@ -563,7 +563,9 @@ FormElement.types.text = class FormElementText extends FormElement {
 				node.value = value;
 				list.append(node);
 			}
-			bar.append(list[0]);
+			// 反馈#405：这里原来 append(list[0])——`list` 是 <datalist> 元素本身、没有下标 0，
+			// 于是每个带 list 的输入框后面都被追加了一段文字「undefined」（截图里纹理行的那行字）。
+			bar.append(list);
 		}
 		if (this.options.type == 'password') {
 
