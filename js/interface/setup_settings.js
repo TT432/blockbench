@@ -509,7 +509,8 @@ function setupSettings() {
 	// 工具栏按钮随 BARS.updateConditions() 立即更新；② 执行函数首行再挡一次，防止快捷键、
 	// 右键菜单等旁路入口把功能直接跑起来。
 	// 宏库（记住导入/保存过的宏文件）：默认关闭。生效点 macro_recorder.ts 面板宏库区块
-	// （template v-if，:1398）、启动读盘（restoreLibrary，:1323 的调用守卫 + :1193 函数内守卫）。
+	// （template v-if，:1398）、启动读盘（restoreLibrary，函数内守卫在 macro_recorder.ts restoreLibrary，
+	// 调用点在 setup_settings.js 末尾——两个开关注册完之后，见本文件末尾的 反馈#413 注释）。
 	new Setting('community_macro_library', {category: 'community', value: false, onChange(value) {
 		if (typeof MacroRecorder == 'undefined') return;
 		// 打开开关时补读一次上次记住的宏文件（关闭期间不读盘、面板也不显示宏库区块）
@@ -1171,4 +1172,10 @@ export function updateStreamerModeNotification() {
 }
 setupSettings();
 setupSettingsProfiles();
+
+// 反馈#413：启动时把上次导入/保存过的宏文件读回面板，必须等本模块把 community_macro_recorder 与
+// community_macro_library 两个开关注册完再做——之前放在 macro_recorder.ts 模块顶层调用，那时
+// Settings.get() 还对这两个键返回 undefined，macroLibraryEnabled() 恒假，重启后宏库列表一直是空的。
+// 读盘仍由 restoreLibrary() 内部的同一套守卫（两开关同开 + 桌面端 isApp）把关，文件缺失的条目静默跳过。
+if (typeof MacroRecorder != 'undefined') MacroRecorder.restoreLibrary();
 

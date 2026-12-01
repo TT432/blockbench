@@ -134,6 +134,21 @@ function nodeContentRange(node: OutlinerNode, axis: number): [number, number] | 
 }
 
 /**
+ * 反馈#412：镜像轴判定与镜像基准一律取**编辑前**的内容区间。
+ *
+ * 捕捉/拖动类编辑在同一条 undo 里先搬内容、再搬组枢轴（顶点捕捉的「组枢轴点跟随」就是两路），
+ * `nodeContentRange` 读到的是**编辑中**的实时区间：源侧已经动过、对侧还没动，两边比出来的差
+ * 正好是「平移关系」，同一条编辑里的镜像轴于是在元素循环和组循环之间判成两套（元素按 Z 翻、
+ * 组枢轴按 X 翻），捕捉过去后对侧就错位。initEdit 记下的 `pre_content_ranges` 让整条编辑的
+ * 轴判定恒定不变；缺快照（本模块建新节点等）时退回实时区间，与旧行为一致。
+ */
+function smartCopyPreContentRange(node: OutlinerNode, axis: number): [number, number] | undefined {
+	let snapshot = SmartCopyGroup.pre_content_ranges?.get(node.uuid);
+	if (snapshot) return snapshot[axis];
+	return nodeContentRange(node, axis);
+}
+
+/**
  * 反馈#393 / A4：两侧成员根在某个轴上「分得开」只说明两边整体错开了，**不等于**该轴是镜像轴。
  *
  * 实测（#393 实测 3）：断开后把 group2 沿 Z 挪 2，两个成员根就只在 Z 上分得开，旧判定于是把 Z
@@ -147,11 +162,13 @@ function nodeContentRange(node: OutlinerNode, axis: number): [number, number] | 
  *   的坐标，见 mirror_modeling.restoreOwnOffAxis）；
  * - 两种都对得上（内容自身关于中轴对称、平移量与尺寸恰好巧合）或都对不上（本次编辑正在改内容）
  *   → 保持历史行为判为镜像轴，宁可少改不多改。
+ *
+ * 反馈#412：区间按**两侧成员根**（整棵子树包络）取，不再按具体节点取。同一条链接里组级（枢轴/
+ * 旋转）与元素级（几何）必须共用同一份 MirrorSpec，按节点取会让组枢轴与组内容各自判轴。
  */
-function contentMirrorsOnAxis(source: OutlinerNode, target: OutlinerNode, axis: number, center: number,
-	source_root: Group, target_root: Group): boolean {
-	let source_range = nodeContentRange(source, axis);
-	let target_range = nodeContentRange(target, axis);
+function contentMirrorsOnAxis(source_root: Group, target_root: Group, axis: number, center: number): boolean {
+	let source_range = smartCopyPreContentRange(source_root, axis);
+	let target_range = smartCopyPreContentRange(target_root, axis);
 	if (!source_range || !target_range) return true;
 	let [s_from, s_to] = source_range;
 	let [t_from, t_to] = target_range;
@@ -196,13 +213,25 @@ function pairMirror(source_node: OutlinerNode, target_node: OutlinerNode | 'root
 	let source_root = memberRootOf(source_node);
 	let target_root = target_node instanceof OutlinerNode ? memberRootOf(target_node) : undefined;
 	// 两侧原点完全重合（Ctrl+D 就地复制、不在成员里、或成员根恰好同位置）时无从判定轴向，
-	// 退回 X 轴 + 全局镜像面（与旧行为一致）
-	let fallback_spec = (): MirrorSpec => ({
-		signs: [-1, 1, 1],
-		centers: [mirrorCenter(), 0, 0],
-		axes: [0],
-	});
+	// 退回 X 轴镜像。反馈#393 第四次复报：基准取**成员根位置**（两侧根重合时就是根本身），
+	// 不再用全局镜像面——断开属性链接后两个成员根可能在任意位置，全局镜像面会把对侧元素
+	// 写到离自己的组很远的地方。成员根未知（右键建立复制组时的第一份副本）时保持全局镜像面。
+	let fallback_spec = (): MirrorSpec => {
+		let source = source_root ? preRootOrigin(source_root) : undefined;
+		let target = target_root ? preRootOrigin(target_root) : undefined;
+		let center = source && target ? (source[0] + target[0]) / 2 : (source ? source[0] : mirrorCenter());
+		return {
+			signs: [-1, 1, 1],
+			centers: [center, 0, 0],
+			axes: [0],
+		};
+	};
 	if (!source_root || !target_root || source_root === target_root) return fallback_spec();
+	// 反馈#412：同一对成员在整条编辑里共用一份 MirrorSpec（组级枢轴/旋转与元素级几何同 centers/axes）。
+	// 分开算时元素循环与组循环可能按不同轴换算，顶点捕捉把组枢轴搬过去后对侧就错位。
+	let spec_key = source_root.uuid + '|' + target_root.uuid;
+	let cached = SmartCopyGroup.mirror_specs?.get(spec_key);
+	if (cached) return cached;
 	let source = preRootOrigin(source_root);
 	let target = preRootOrigin(target_root);
 	let spec = fallback_spec();
@@ -211,14 +240,17 @@ function pairMirror(source_node: OutlinerNode, target_node: OutlinerNode | 'root
 	for (let i = 0; i < 3; i++) {
 		if (Math.abs(source[i] - target[i]) > 1e-6) {
 			let center = (source[i] + target[i]) / 2;
-			// 反馈#393：根分得开只说明两侧错开了；内容上是平移关系（而非镜像关系）的轴不算镜像轴
-			if (target_node instanceof OutlinerNode && !contentMirrorsOnAxis(source_node, target_node, i, center, source_root, target_root)) continue;
+			// 反馈#393：根分得开只说明两侧错开了；内容上是平移关系（而非镜像关系）的轴不算镜像轴。
+			// 反馈#412：判定按两侧成员根的子树包络 + 编辑前快照，见 contentMirrorsOnAxis
+			if (!contentMirrorsOnAxis(source_root, target_root, i, center)) continue;
 			spec.signs[i] = -1;
 			spec.centers[i] = center;
 			spec.axes.push(i);
 		}
 	}
-	return spec.axes.length ? spec : fallback_spec();
+	if (!spec.axes.length) spec = fallback_spec();
+	SmartCopyGroup.mirror_specs?.set(spec_key, spec);
+	return spec;
 }
 
 function membersOf(id: UUID): Group[] {
@@ -375,6 +407,17 @@ export const SmartCopyGroup = {
 	 */
 	pre_root_transforms: null as Map<UUID, {origin: number[], rotation: number[], scale?: number[]}> | null,
 	/**
+	 * 反馈#412：编辑前各节点（成员子树里的元素与组）的内容坐标区间，逐轴 [min, max]。
+	 * 镜像轴判定与镜像基准一律取这份编辑前的值：捕捉/拖动会在同一条 undo 里连续改内容，
+	 * 实时区间会把「源已动、对侧未动」当成平移关系，同一条编辑里判出两套镜像轴。
+	 */
+	pre_content_ranges: null as Map<UUID, ([number, number] | undefined)[]> | null,
+	/**
+	 * 反馈#412：本次编辑里「成员根对 → 镜像关系」的缓存。组级（枢轴/旋转）与元素级（几何）
+	 * 必须共用同一份 centers/axes，否则组枢轴与组内容按两套基准换算（顶点捕捉后对侧错位）。
+	 */
+	mirror_specs: null as Map<string, MirrorSpec> | null,
+	/**
 	 * 编辑前各组的变换快照（反馈#305 后续①②）：拖动组节点时 undo aspects 里可能没有 groups
 	 * （gizmo 直接改 origin），只能靠这份快照判断哪些组的位移/旋转变了，才能把子组同步到对侧、
 	 * 并在「成员根被移动 + 属性链接已断开」时整棵冻结该成员。
@@ -429,14 +472,14 @@ export const SmartCopyGroup = {
 	},
 
 	/**
-	 * 反馈#393（第四次复报）：一条链接的属性链接是否仍连着。
+	 * 反馈#393：一条链接的属性链接是否仍连着（= 组级同步是否开启）。
 	 *
-	 * 口径变化：**断开属性链接即整条链接不再同步**——几何、结构（新建/移动/删除）与组级属性
-	 * 一起停，恢复链接后照旧。上一轮只停了组级属性、内容仍走镜像回填，可镜像基准依赖两侧成员根
-	 * 的相对位置：断开后用户把某一侧挪开/转过，基准与用户预期不符，于是「在 A 组内改内容，
-	 * B 组里的块跟着被改写/错位」（用户复报的现象）。断开后不再有任何回填，就不可能错位。
+	 * 口径（复报回退，与用户口径一致）：**断开后只停组级**——成员根与成员内子组的位置/旋转/
+	 * 枢轴不再映射，组内容里的元素编辑、结构变化（新建/拖放/删除/解析）仍照旧同步，元素以两侧
+	 * 成员根的相对位置为基准换算（`pairMirror`）。上一轮把断链改成「整条链接全停」，用户的
+	 * 「断开后元素仍要同步映射」就不成立了。
 	 *
-	 * 同一链接内部成员状态不一致（部分断开）时仍按「整条不链接」处理。
+	 * 同一链接内部成员状态不一致（部分断开）时按「整条不链接」处理。
 	 */
 	linkContentLinked(id: UUID): boolean {
 		if (!id) return this.edit_attrs_linked;
@@ -508,6 +551,8 @@ export const SmartCopyGroup = {
 		this.pre_root_origins = new Map();
 		this.pre_root_transforms = new Map();
 		this.pre_group_transforms = new Map();
+		this.pre_content_ranges = new Map();
+		this.mirror_specs = new Map();
 		this.created_nodes = new Set();
 		this.created_pairs = new Map();
 		this.edit_attrs_linked = true;
@@ -555,7 +600,34 @@ export const SmartCopyGroup = {
 				}
 			};
 			members.forEach(member => walk(member, [], member));
+			// 反馈#412：内容区间快照必须在同一次 initEdit 里记好（镜像轴与基准整条编辑只认它）
+			members.forEach(member => this.smartCopyRecordContentRanges(member));
 		}
+	},
+
+	/**
+	 * 反馈#412：逐节点记下「编辑前」的内容区间（组的区间取整棵子树的包络，自底向上一次算完）。
+	 * 元素直接取 from/to 或 position，与 `nodeContentRange` 同一口径。
+	 */
+	smartCopyRecordContentRanges(node: OutlinerNode): ([number, number] | undefined)[] {
+		let ranges: ([number, number] | undefined)[] = [undefined, undefined, undefined];
+		if (node instanceof Group) {
+			for (let child of node.children) {
+				let child_ranges = this.smartCopyRecordContentRanges(child);
+				for (let axis = 0; axis < 3; axis++) {
+					let child_range = child_ranges[axis];
+					if (!child_range) continue;
+					let own = ranges[axis];
+					ranges[axis] = own
+						? [Math.min(own[0], child_range[0]), Math.max(own[1], child_range[1])] as [number, number]
+						: child_range;
+				}
+			}
+		} else {
+			for (let axis = 0; axis < 3; axis++) ranges[axis] = nodeContentRange(node, axis);
+		}
+		this.pre_content_ranges?.set(node.uuid, ranges);
+		return ranges;
 	},
 
 	/**
@@ -657,8 +729,6 @@ export const SmartCopyGroup = {
 		// 成员根本身是本次编辑新造出来的（Ctrl+D 复制成员成链）：它的内容是那一份副本的，
 		// 不该同时往老成员里再塞一遍。成员根在结构快照里 ⇒ 是本次编辑前就存在的成员。
 		if (!this.pre_paths.has(root.uuid)) return false;
-		// 反馈#393 第四次复报：断开的链接不往对侧新建副本（断开后两侧内容互不影响）
-		if (!this.linkContentLinked(linkId(root))) return false;
 		let members = this.edit_links.get(linkId(root));
 		if (!members) return false;
 		let path = nodePath(node, root);
@@ -705,8 +775,6 @@ export const SmartCopyGroup = {
 			let old_root = this.pre_roots.get(uuid);
 			if (!old_root) continue;
 			let link_id = linkId(old_root);
-			// 反馈#393 第四次复报：断开的链接不再重放对侧的位置结构改动
-			if (!this.linkContentLinked(link_id)) continue;
 			let members = this.edit_links.get(link_id);
 			if (!members) continue;
 			let root = memberRootOf(node);
@@ -766,8 +834,6 @@ export const SmartCopyGroup = {
 		if (!this.pre_index || !this.edit_links) return false;
 		let changed = false;
 		for (let [id, index] of this.pre_index) {
-			// 反馈#393 第四次复报：断开的链接不再联动删除对侧内容
-			if (!this.linkContentLinked(id)) continue;
 			let members = this.edit_links.get(id) ?? membersOf(id);
 			for (let [key, node] of [...index]) {
 				let separator = key.indexOf('|');
@@ -791,7 +857,13 @@ export const SmartCopyGroup = {
 					if (!isInTree(counterpart)) continue;
 					if (this.created_nodes?.has(counterpart.uuid)) continue;
 					if (counterpart instanceof Group) {
-						this.removeSubtreeWithUndo(counterpart, aspects);
+						// 反馈#411：源组是被「解析（Resolve group）」掉的时候，对侧也要解析
+						// （子节点上移到同一个父级、保持顺序），不能整棵 removeSubtreeWithUndo
+						if (this.smartCopyResolvedChildren(node)) {
+							this.smartCopyResolvePeer(counterpart, aspects);
+						} else {
+							this.removeSubtreeWithUndo(counterpart, aspects);
+						}
 					} else if (counterpart instanceof OutlinerElement) {
 						MirrorModeling.insertElementIntoUndo(counterpart, aspects, counterpart.getUndoCopy(aspects));
 						counterpart.remove();
@@ -827,8 +899,6 @@ export const SmartCopyGroup = {
 			if (!node || !isInTree(node)) continue;
 			let root = memberRootOf(node);
 			if (!root) continue;
-			// 反馈#393 第四次复报：断开的链接不参与结构重放
-			if (!this.linkContentLinked(linkId(root))) continue;
 			let new_path = nodePath(node, root);
 			if (!new_path || pathsEqual(old_path, new_path)) continue;
 			moved.add(uuid);
@@ -836,7 +906,6 @@ export const SmartCopyGroup = {
 		for (let members of this.edit_links.values()) {
 			for (let member of members) {
 				if (!isInTree(member)) continue;
-				if (!this.linkContentLinked(linkId(member))) continue;
 				let walk = (parent: Group) => {
 					for (let child of parent.children) {
 						if (!this.pre_paths.has(child.uuid)) {
@@ -864,8 +933,9 @@ export const SmartCopyGroup = {
 	 */
 	syncStructure(aspects: UndoAspects, edited_elements: Set<UUID>, edited_groups: Set<UUID>): boolean {
 		if (!this.edit_links || !this.pre_paths) return false;
-		// 反馈#393 第四次复报：口径改为「断开属性链接 = 该链接整条不同步」，因此结构同步也逐链接
-		// 按 `linkContentLinked` 跳过（早前断开只关掉组级属性，删除/剪切/拖入必须继续同步）。
+		// 反馈#393（第四次复报口径回退）：断开属性链接只停**组级**（成员根与子组的位置/旋转/枢轴，
+		// 见 finishEdit 的组循环与 frozenMembers），组内容的元素级结构改动照旧同步——新建、拖放、
+		// 删除、解析都要跟着走，否则用户断了链接就没法继续在组内编辑内容。
 		let created = this.created_nodes ?? new Set<UUID>();
 		let changed = this.mirrorDeletedNodes(aspects);
 
@@ -937,6 +1007,60 @@ export const SmartCopyGroup = {
 		counterpart.remove();
 		if (aspects.elements) aspects.elements = aspects.elements.filter(node => !removed.includes(node));
 		if (aspects.groups) aspects.groups = aspects.groups.filter(node => !removed.includes(node));
+	},
+
+	/**
+	 * 反馈#411：判断一个已经从树里消失的组，是不是被「解析（Resolve group）」掉的。
+	 *
+	 * `Group.resolve` 的动作序列是「先把每个子节点 addTo(原父级, 自己的下标) 上移一层，再 remove 自己」，
+	 * 于是它的特征是：组自己不在树里、`children` 已空，但编辑前的直接子节点**全都还在树里**、
+	 * 并且已经挂到了它原来的父级上。返回这些子节点的编辑前顺序，不是解析时返回 undefined。
+	 */
+	smartCopyResolvedChildren(node: OutlinerNode): OutlinerNode[] | undefined {
+		if (!(node instanceof Group) || node.children.length) return;
+		if (!this.pre_index || !this.pre_paths || !this.pre_roots) return;
+		let root = this.pre_roots.get(node.uuid);
+		let path = this.pre_paths.get(node.uuid);
+		// 成员根本身的解析交给成员删除联动处理，这里只管成员内部的子组
+		if (!root || !path || !path.length) return;
+		let index = this.pre_index.get(linkId(root));
+		if (!index) return;
+		let prefix = path.join(',') + ',';
+		let depth = path.length + 1;
+		let children: OutlinerNode[] = [];
+		for (let [key, child] of index) {
+			let separator = key.indexOf('|');
+			if (separator < 0 || key.slice(0, separator) !== root.uuid) continue;
+			let child_path = key.slice(separator + 1);
+			if (!child_path.startsWith(prefix) || child_path.split(',').length !== depth) continue;
+			children.push(child);
+		}
+		if (!children.length) return;
+		let parent = node.parent;
+		for (let child of children) {
+			// 子节点必须都还活着，且已经上移到原父级（resolve 会把它们逐个插回原下标）
+			if (!isInTree(child) || child.parent !== parent) return;
+		}
+		return children;
+	},
+
+	/**
+	 * 反馈#411：对侧按「解析」处理——整棵子树登记 undo 后调 `resolve(false)`。
+	 * resolve 逐个子节点插回原组的原下标，因此子项顺序与源侧保持一致，不需要额外重排。
+	 */
+	smartCopyResolvePeer(peer: Group, aspects: UndoAspects) {
+		for (let node of this.collectSubtree(peer)) {
+			if (node instanceof Group) {
+				let before = node.getChildlessCopy();
+				before.uuid = node.uuid;
+				MirrorModeling.insertGroupIntoUndo(node, aspects, before);
+			} else if (node instanceof OutlinerElement) {
+				MirrorModeling.insertElementIntoUndo(node, aspects, node.getUndoCopy(aspects));
+			}
+		}
+		// pre 侧留快照、post 不记录被解析掉的组：与 removeSubtreeWithUndo 同一口径
+		if (aspects.groups) aspects.groups = aspects.groups.filter(node => node !== peer);
+		peer.resolve(false);
 	},
 
 	/**
@@ -1125,6 +1249,8 @@ export const SmartCopyGroup = {
 			this.pre_roots = null;
 			this.pre_root_origins = null;
 			this.pre_root_transforms = null;
+			this.pre_content_ranges = null;
+			this.mirror_specs = null;
 			this.pre_index = null;
 			this.created_nodes = null;
 			this.created_pairs = null;
@@ -1163,9 +1289,8 @@ export const SmartCopyGroup = {
 
 		if (aspects.elements) {
 			for (let element of aspects.elements.slice()) {
-				// 反馈#393 第四次复报：断开的链接干脆不登记对侧配对（不写 smart_pair、不写 pre 快照），
-				// finishEdit 的几何同步因此整体跳过——断开后两侧内容互不影响。
-				if (!this.linkAttrsLinked(element)) continue;
+				// 反馈#393（复报口径回退）：断开属性链接后**元素仍然同步**——配对与 pre 快照照常登记，
+				// 只有组级（成员根/子组的位置、旋转、枢轴）在 finishEdit 里被拦下。
 				let counterparts = this.equivalents(element).filter(node => node instanceof OutlinerElement) as OutlinerElement[];
 				if (!counterparts.length) continue;
 				let cached = MirrorModeling.cached_elements[element.uuid] ??= {} as MirrorModelingCachedData;
@@ -1225,6 +1350,8 @@ export const SmartCopyGroup = {
 			this.pre_roots = null;
 			this.pre_root_origins = null;
 			this.pre_root_transforms = null;
+			this.pre_content_ranges = null;
+			this.mirror_specs = null;
 			this.pre_group_transforms = null;
 			this.pre_index = null;
 			this.created_nodes = null;
@@ -1253,10 +1380,8 @@ export const SmartCopyGroup = {
 
 		if (aspects.elements) {
 			for (let element of aspects.elements.slice()) {
-				// 反馈#393 第四次复报：断开属性链接后，这条链接的内容编辑整体不再映射——删除联动、
-				// 几何回填、祖先组同步全部跳过（不然对侧的块会按两侧成员根的相对位置被改写/错位）。
-				// 未断开时该判定恒为真，下面所有分支与旧版逐位一致。
-				if (!this.linkAttrsLinked(element)) continue;
+				// 反馈#393（复报口径回退）：断开属性链接后元素仍然同步映射，只有组级（位置/旋转/枢轴）
+				// 停；元素以两侧成员根为基准换算（pairMirror）。删除联动同样照旧，见下。
 				if (!Outliner.elements.includes(element)) {
 					// 源被删除：其它成员的同一位置节点一起删除（副本同样进 undo，可一起撤销）
 					for (let counterpart of this.equivalents(element)) {
@@ -1314,10 +1439,17 @@ export const SmartCopyGroup = {
 						}
 						continue;
 					}
-					// 反馈#288：整棵子树连同结构登记进 undo，撤销才能还原、redo 才能再删
+					// 反馈#288：整棵子树连同结构登记进 undo，撤销才能还原、redo 才能再删。
+					// 反馈#411：被「解析（Resolve group）」掉的源组兜底也不能整棵删对侧——
+					// 判定命中时改为对侧面同样解析（子节点上移到同一父级、保持顺序）。
+					let resolved = this.smartCopyResolvedChildren(group);
 					for (let partner of partners) {
 						if (!Group.all.includes(partner)) continue;
-						this.removeSubtreeWithUndo(partner, aspects);
+						if (resolved) {
+							this.smartCopyResolvePeer(partner, aspects);
+						} else {
+							this.removeSubtreeWithUndo(partner, aspects);
+						}
 						changed = true;
 					}
 					continue;
@@ -1329,10 +1461,9 @@ export const SmartCopyGroup = {
 				if (!edited_groups.has(group.uuid)) continue;
 				for (let partner of partners) {
 					if (edited_groups.has(partner.uuid)) continue;
-					// 第 4 点 / 反馈#393 第四次复报：断开属性链接后这条链接整段不同步——
-					// 成员根的位移/旋转/缩放/改名不再映射，**组内容（成员内的子组）也不再映射**。
-					// 上一轮只在「成员根」上拦，子组仍按内容同步，于是断开后在 A 组内改动会被
-					// 按两侧成员根的相对位置回填到 B，用户看到的就是「内容映射出错」。
+					// 第 4 点 / 反馈#393（复报口径）：断开属性链接后**组级**（成员根与成员内子组的
+					// 位移/旋转/缩放/改名）不再映射，组内容里的元素仍然同步（见上面的元素循环）。
+					// 元素以两侧成员根为基准换算，因此不会再出现「按错误基准回填、内容错位」。
 					let source_link = memberLinkOf(group);
 					let partner_link = memberLinkOf(partner);
 					if (!source_link || !partner_link || source_link.id !== partner_link.id) continue;
@@ -1375,7 +1506,7 @@ export const SmartCopyGroup = {
 				if (this.created_nodes?.has(uuid) || edited_groups.has(uuid)) continue;
 				let root = memberRootOf(group);
 				if (!root || root === group) continue;
-				// 反馈#393 第四次复报：断开的链接连子组内容也不补同步（与上面的组循环同口径）
+				// 反馈#393（复报口径）：断开属性链接后子组的组级变换同样不补同步（与上面的组循环同口径）
 				if (!this.linkAttrsLinked(group)) continue;
 				if (frozen_members.has(root.uuid)) continue;
 				for (let partner of this.equivalents(group).filter(node => node instanceof Group) as Group[]) {
@@ -1416,6 +1547,8 @@ export const SmartCopyGroup = {
 		this.pre_roots = null;
 		this.pre_root_origins = null;
 		this.pre_root_transforms = null;
+		this.pre_content_ranges = null;
+		this.mirror_specs = null;
 		this.pre_group_transforms = null;
 		this.pre_index = null;
 		this.created_nodes = null;

@@ -1498,11 +1498,16 @@
 		flex-shrink: 1;
 	}
 	#panel_keyframe .list {
-		/* 反馈#394（复报）：关键帧列表自身就是唯一滚动区——纵向超出时纵向滚，
-		   长 molang 表达式撑宽行时横向滚，滚动条落在列表底边而不是每行行底。 */
+		/* 反馈#394（复报）：关键帧列表是面板内唯一滚动区。overflow-x:scroll 让底部横向
+		   滚动条常显并始终预留自身高度——长 molang 表达式把行撑宽时不再额外占高，面板
+		   高度不随内容跳变，也不必先拖纵滚条才看得到它。纵向超出由列表自己滚。 */
+		flex: 1 1 auto;
 		min-height: 0;
+		/* 上限只为约束请求高度：关键帧面板不是 growable，没有上界时列表按内容要高度会
+		   挤压左栏下方其它面板。它是上界而非固定值，面板被压矮时列表仍可继续缩小。 */
 		max-height: 260px;
-		overflow: auto;
+		overflow-x: scroll;
+		overflow-y: auto;
 		background-color: transparent;
 	}
 	/* 行内 molang 编辑器不再自带横向滚动条：pre 按内容宽度排版，滚动条上移给列表。
@@ -1520,16 +1525,26 @@
 	   容器高度默认仍由内容决定（min-height 保持 auto → 短内容的高度与观感不变），
 	   但 .panel 一律裁掉溢出、.panel_vue_wrapper 一律改成滚动区。上一版只在
 	   fixed_height/floating/顶底槽位里裁剪，普通侧栏里 .panel 有 min-height:0 却没有
-	   overflow，被压缩时内容（行底横滚条 + 最后一行）直接画到下方面板标题上。 */
+	   overflow，被压缩时内容（行底横滚条 + 最后一行）直接画到下方面板标题上。
+	   本复报起 wrapper 不再做滚动区（见下一条），滚动只由 ul.list 承担。 */
 	.panel_container[panel_id="keyframe"] > .panel {
 		flex: 1 1 auto;
 		min-height: 0;
 		overflow: hidden;
 	}
 	.panel_container[panel_id="keyframe"] > .panel > .panel_vue_wrapper {
+		/* 反馈#394（复报）：wrapper 只做框、不做滚动区。它自己是纵滚区时，面板被压矮
+		   后列表底边的横滚条会落到 wrapper 视口外，必须先拖 wrapper 纵滚条才看得到。 */
+		display: flex;
+		flex-direction: column;
 		flex: 1 1 auto;
 		min-height: 0;
-		overflow: auto;
+		overflow: hidden;
+	}
+	/* 工具条与类型标签不参与压缩，高度只让给列表 */
+	#panel_keyframe > .panel_vue_wrapper > .toolbar_wrapper,
+	#panel_keyframe > .panel_vue_wrapper > #keyframe_type_label {
+		flex-shrink: 0;
 	}
 	#keyframe_bar_effect .tool {
 		padding-top: 3px;

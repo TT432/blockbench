@@ -1228,8 +1228,9 @@ const MacroRecorder = {
 	/** 启动时把上次导入/保存过的宏文件重新读进面板（文件不在了的条目跳过） */
 	restoreLibrary() {
 		// 宏录制主功能（community_macro_recorder）与宏库子区（community_macro_library）都默认关闭：
-		// 主功能关闭时子区一律不生效，两个开关同时为开才读盘、才往面板里塞条目
-		//（两个开关的 onChange 打开时都会调到这里补读一次）
+		// 主功能关闭时子区一律不生效，两个开关同时为开才读盘、才往面板里塞条目。
+		// 调用点：① 启动时由 setup_settings.js 在两个开关注册完之后调一次（反馈#413）；
+		// ② community_macro_library 的 onChange 打开时补读一次。
 		if (!macroLibraryEnabled()) return;
 		if (!isApp) return;
 		let saved: {name?: string, path?: string}[] = [];
@@ -1361,11 +1362,10 @@ declare global {
 }
 Object.assign(window, {MacroRecorder});
 
-// 反馈#390：启动时把上次导入/保存过的宏文件读回面板（桌面端按路径重新读取文件内容；
-// 文件被移走的条目自动跳过，不会在面板里留下点不开的条目）
-// 社区版开关 community_macro_recorder / community_macro_library 都默认关闭：读盘动作也由开关守卫
-// （restoreLibrary 内部再挡一次，主功能关闭时子区一律不生效）
-if (macroLibraryEnabled()) MacroRecorder.restoreLibrary();
+// 反馈#390：启动时把上次导入/保存过的宏文件读回面板的入口是 MacroRecorder.restoreLibrary()。
+// 反馈#413：这个调用不能放在本模块顶层——community_macro_recorder / community_macro_library 两个开关
+// 在 setup_settings.js 注册，模块顶层求值时 Settings.get() 还原样返回 undefined，守卫永假、读盘永不执行；
+// 现在由 setup_settings.js 在开关与配置档案都注册完成后调用（读盘仍由 restoreLibrary() 内部守卫）。
 
 // MARK: 面板
 Interface.definePanels(() => {
