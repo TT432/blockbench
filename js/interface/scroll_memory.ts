@@ -2,9 +2,12 @@
 // 位置只保存在内存里（进程生命周期内有效），软件重启后自然清零，不做 localStorage /
 // Setting 持久化。记忆按「对话框 + 分页（或手册里的当前选择）」分键，互不覆盖。
 //
-// 社区版开关 community_scroll_memory（默认关闭）：关闭时整条链路空转——不记位置、不恢复位置、
-// 不渲染「回到顶部」按钮；各窗口本身照常工作（每次打开都从顶部开始）。
+// 社区版开关 community_scroll_memory（默认关闭）：关闭时不记位置、不恢复位置（内容变化与重新打开
+// 都从顶部开始）、不渲染「回到顶部」按钮；各窗口本身照常工作。
 // 判定集中在本文件的 scrollMemoryEnabled()，设置页的 onChange 调 resetScrollMemory() 即时复位。
+// 反馈#408：开关只门控「写入/恢复/按钮」，容器与 scroll 监听必须无条件挂上——组件的 mounted 只在
+// 首次打开时跑一次，若当时开关是关的就连监听一起跳过，会话中途打开开关永远补不回来；而共用同一个
+// 滚动容器切换分栏时不重置偏移，就会把上一栏的位置带到下一栏，看起来「固定在同一个错误位置」。
 import { Interface } from "./interface";
 
 const scroll_positions: Record<string, number> = {};
@@ -73,11 +76,14 @@ export interface ScrollMemoryOptions {
 export class ScrollMemory {
 	private options: ScrollMemoryOptions;
 	private container: HTMLElement | null = null;
+	private wrapper: HTMLElement | null = null;
 	private button: HTMLElement | null = null;
 	private frame: number | null = null;
 	/** 用于作废上一个还没执行的恢复，只让最后一次内容变化决定位置 */
 	private token = 0;
 	private scrolling_to_top = false;
+	/** 恢复位置的那一帧里，内容高度变化让浏览器钳制 scrollTop 触发的 scroll 不许反过来写进记录 */
+	private suppress_save = false;
 
 	constructor(options: ScrollMemoryOptions) {
 		this.options = options;
@@ -85,30 +91,50 @@ export class ScrollMemory {
 
 	/**
 	 * 绑定滚动容器，并在 wrapper（需要相对定位的那层）里插入「回到顶部」按钮。
-	 * 在组件的 mounted 里调用。
+	 * 在组件的 mounted 里调用。容器与 scroll 监听和开关无关（见文件头 反馈#408），
+	 * 开关只决定按钮要不要建、save/restore 要不要真的读写位置。
 	 */
 	attach(wrapper: HTMLElement | null): void {
-		// 社区版开关关闭：不挂监听、不建「回到顶部」按钮（窗口本身照常滚动）
-		if (!scrollMemoryEnabled()) return;
-		ensureScrollMemoryCSS();
-		this.container = this.options.getContainer();
-		if (!this.container) return;
-		this.container.addEventListener('scroll', this.onScroll, {passive: true});
-		if (wrapper) {
-			wrapper.classList.add('scroll_top_area');
+		if (wrapper) this.wrapper = wrapper;
+		this.ensureAttached();
+		this.update();
+	}
+
+	/**
+	 * 惰性补挂：组件首次 attach 时容器可能还拿不到，或当时开关关着只存了 wrapper；
+	 * 之后任何一次 save/restore/update 都会把缺少的容器与监听补上。
+	 */
+	private ensureAttached(): boolean {
+		if (!this.container) {
+			this.container = this.options.getContainer();
+			this.container?.addEventListener('scroll', this.onScroll, {passive: true});
+		}
+		if (!this.container) return false;
+		this.ensureButton();
+		return true;
+	}
+
+	/** 「回到顶部」按钮只在开关打开时需要：开关中途打开、或关闭后又被打开时按需补建（同一实例只用同一个节点） */
+	private ensureButton(): void {
+		if (!this.wrapper || !scrollMemoryEnabled()) return;
+		if (!this.button) {
+			ensureScrollMemoryCSS();
 			this.button = Interface.createElement('div', {
 				class: 'scroll_top_button',
 				title: this.options.getLabel(),
 			}, Interface.createElement('i', {class: 'material-icons'}, 'arrow_upward'));
 			this.button.addEventListener('click', () => this.toTop());
-			wrapper.append(this.button);
 		}
-		this.update();
+		this.wrapper.classList.add('scroll_top_area');
+		// resetScrollMemory() 可能已经把按钮从 DOM 里摘掉了，重新挂回去（不新建，避免同一个 wrapper 上堆叠多个）
+		if (this.button.parentElement !== this.wrapper) this.wrapper.append(this.button);
 	}
 
 	/** 把当前滚动位置记到当前分页的键上。切换分页/内容前调用。 */
 	save(): void {
-		if (!this.container || this.scrolling_to_top) return;
+		this.ensureAttached();
+		if (!this.container || this.scrolling_to_top || this.suppress_save) return;
+		// 开关关闭：不记位置
 		if (!scrollMemoryEnabled()) return;
 		if (this.options.isFiltered?.()) return;
 		scroll_positions[this.options.getKey()] = this.container.scrollTop;
@@ -117,22 +143,31 @@ export class ScrollMemory {
 	/**
 	 * 内容重建后恢复位置。必须等 DOM 更新完再调用（Vue 里放在 $nextTick 中），
 	 * 函数内部再等一帧，确保新内容已经有可滚动的高度。
+	 * 开关关闭或正在搜索时一律回到顶部——共用容器切分栏不能沿用上一栏的偏移。
 	 */
 	restore(): void {
-		// 社区版开关关闭：不恢复位置（各窗口打开时从顶部开始）
-		if (!scrollMemoryEnabled()) return;
 		let token = ++this.token;
+		// 切分栏后内容高度变化，浏览器钳制 scrollTop 会触发 scroll 事件；那时记忆键已经换成新分栏，
+		// 若照常 save 就会把上一栏的偏移写进新分栏的记录（反馈#408 的「记录错位」）。
+		this.suppress_save = true;
 		requestAnimationFrame(() => {
-			if (token !== this.token || !this.container) return;
-			this.container.scrollTop = this.options.isFiltered?.()
-				? 0
-				: (scroll_positions[this.options.getKey()] ?? 0);
+			if (token !== this.token) return;
+			let container = this.ensureAttached() ? this.container : null;
+			if (!container) {
+				this.suppress_save = false;
+				return;
+			}
+			container.scrollTop = (scrollMemoryEnabled() && !this.options.isFiltered?.())
+				? (scroll_positions[this.options.getKey()] ?? 0)
+				: 0;
+			this.suppress_save = false;
 			this.update();
 		});
 	}
 
 	/** 同步「回到顶部」按钮的可见状态 */
 	update(): void {
+		this.ensureAttached();
 		if (!this.container || !this.button) return;
 		if (!scrollMemoryEnabled()) {
 			this.button.classList.remove('visible');
@@ -172,7 +207,7 @@ export class ScrollMemory {
 /**
  * 社区版开关 community_scroll_memory 关闭时的即时复位（由 setup_settings.js 的 onChange 调用）：
  * 清掉已记录的位置，并把已经挂上的「回到顶部」按钮摘掉、去掉 wrapper 的相对定位类。
- * 不销毁 ScrollMemory 实例本身——重新开启后各窗口重新 attach 一次就恢复工作。
+ * 不销毁 ScrollMemory 实例本身——开关重新打开后，下一次 save/restore/update 会按需把按钮补回来。
  */
 export function resetScrollMemory(): void {
 	for (let key in scroll_positions) delete scroll_positions[key];

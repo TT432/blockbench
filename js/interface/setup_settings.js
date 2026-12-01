@@ -549,10 +549,9 @@ function setupSettings() {
 	new Setting('community_delete_empty_groups', {category: 'community', value: false, onChange() {
 		if (typeof BARS !== 'undefined') BARS.updateConditions();
 	}});
-	// 组隐藏级联隐藏后代：默认关闭。生效点两处入口同一个语义，各自独立守卫：
-	// ① outliner.js toggleElementProperty() 的 key='visibility' 级联块（菜单栏 编辑 → 属性 → 可见性 / 工具栏眼睛），
-	// ② outliner.js dragToggle() 的大纲眼睛拖拽级联分支（toggle_config.change_children）；
-	// ③ outliner/types/group.js updateVisibility() 按开关切换「骨骼恒可见 + 后代标志决定显隐」与「按组自身标志隐藏整棵子树」。
+	// 组隐藏级联隐藏后代：默认关闭。反馈#406 后本开关只剩「恢复语义」——隐藏方向一律级联
+	// （outliner.js dragToggle / toggleElementProperty，组骨骼恒可见，见 types/group.js），
+	// 关闭 = 再点组的眼睛时按各自原值还原后代（不破坏个别元素原本的隐藏），开启 = 一律恢复为可见。
 	new Setting('community_group_hide_cascade', {category: 'community', value: false, onChange() {
 		if (typeof BARS !== 'undefined') BARS.updateConditions();
 		if (typeof Canvas !== 'undefined' && Canvas.scene) Canvas.updateVisibility();
@@ -855,9 +854,10 @@ function setupSettings() {
 		UpdateManager.clearUpdateEntry();
 	}});
 	// 设置/快捷键/手册记忆滚动位置与条目：默认关闭。生效点 ① interface/scroll_memory.ts 的 ScrollMemory
-	// （attach/save/restore/update 全部空转，「回到顶部」按钮不渲染）；② community_features.ts 与
+	// （save/restore 不读写位置、restore 一律回顶部、不渲染「回到顶部」按钮；容器与 scroll 监听照挂，
+	// 以便会话中途打开开关立即生效，见 反馈#408）；② community_features.ts 与
 	// animations/molang_manual.ts 的「上次点开的条目」记忆；③ onChange 清掉已记录的位置并摘掉已挂上的
-	// 「回到顶部」按钮。关闭时窗口本身照常工作（只是不恢复滚动位置）。
+	// 「回到顶部」按钮。关闭时窗口本身照常工作（只是不记/不恢复滚动位置）。
 	new Setting('community_scroll_memory', {category: 'community', value: false, onChange(value) {
 		if (!value && typeof resetScrollMemory == 'function') resetScrollMemory();
 	}});

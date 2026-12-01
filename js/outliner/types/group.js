@@ -736,22 +736,18 @@ new NodePreviewController(Group, {
 		this.dispatchEvent('update_transform', {group});
 	},
 	updateVisibility(group) {
-		// 社区版开关 community_group_hide_cascade（默认关）：关闭时不做「把 visibility 级联写进每个后代」，
-		// 改由组自身标志隐藏它的整棵子树（原版场景图语义）——否则关掉级联后点组的眼睛会毫无反应。
-		// 开启时（反馈#154 语义）骨骼恒可见，各子节点按自己被级联写入的标志决定显隐。
-		let cascade = !!Settings.get('community_group_hide_cascade');
-		// 骨骼节点必须保持可见：有骨骼绑定的格式中子网格挂载在骨骼下，
-		// 隐藏骨骼会在场景图层面把子组内容一并隐藏。
-		if (group.mesh) group.mesh.visible = cascade ? true : (group.visibility !== false);
-		// 逐后代重算预览可见性：级联隐藏把 visibility 标志写到了每个后代，
-		// 元素生效可见性只看自身标志（NodePreviewController.updateVisibility）。
+		// 反馈#406：骨骼节点恒可见（与上游 v5.2.1 一致）。隐藏组靠级联把 visibility 写进全部后代，
+		// 每个后代按自身标志决定显隐；若按组自身标志隐藏骨骼，three.js 场景图会把整棵子树吞掉，
+		// 用户单独打开子对象眼睛也永远显示不出来（#265「打开眼睛即可显示」语义失效，正是本条反馈）。
+		if (group.mesh) group.mesh.visible = true;
+		// 逐后代重算预览可见性：组的标志翻转后，被级联改写的后代标志需要重新落到 mesh 上。
 		// NOTE: forEachChild already visits every descendant exactly once.
 		// Apply per-node updates inline instead of recursing into
 		// updateVisibility — recursing re-walks every subtree once per
 		// ancestor and grows exponentially on deep rigs (2^depth).
 		group.forEachChild(child => {
 			if (child instanceof Group) {
-				if (child.mesh) child.mesh.visible = cascade ? true : (child.visibility !== false);
+				if (child.mesh) child.mesh.visible = true;
 				this.dispatchEvent('update_visibility', {element: child});
 			} else if (child.preview_controller) {
 				child.preview_controller.updateVisibility(child);

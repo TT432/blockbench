@@ -438,20 +438,15 @@ export class NodePreviewController extends EventSystem {
 		this.dispatchEvent('update_transform', {element});
 	}
 	updateVisibility(element) {
-		// 反馈#154：隐藏组时大纲眼睛/可见性开关级联改写全部后代元素的 visibility 标志，
-		// 因此预览可见性只需读自身标志（与上游一致）。
-		// 反馈#254：锁定后代不再被级联改写标志，改由祖先可见性兜底（合批路径不经过场景图继承）。
-		// 反馈#254（二次）：设置「锁定元素不受父级隐藏影响」开启时，锁定元素连祖先隐藏也不继承——
-		// 锁定即完全保护；关闭则维持祖先隐藏优先。
-		// 反馈#265：祖先隐藏判定只对「级联被跳过」的锁定元素兜底。未锁定节点的标志一定被级联
-		// 改写，可见性只能由自身标志决定——否则隐藏父组后再单独打开子节点眼睛永远不生效
-		// （上游语义：打开眼睛的元素即使父级隐藏也可显示）。
-		let hidden_by_ancestor = element.isEffectivelyLocked()
-			&& element.isHiddenByAncestor()
-			&& !settings.community_locked_ignore_ancestor_hide.value
-			// 反馈#265（二次）：关闭「锁定冻结可见性」后，锁定元素的标志重新参与级联，自身标志即权威
-			&& settings.community_lock_blocks_visibility.value;
-		element.mesh.visible = element.visibility && !hidden_by_ancestor;
+		// 反馈#154：隐藏组时大纲眼睛 / 可见性开关把 visibility 级联写进全部后代，因此预览可见性
+		// 只需读自身标志。反馈#254：锁定后代不参与级联，改由祖先可见性兜底（合批路径不经过场景图继承）。
+		// 反馈#265 / #406：除该例外一律以自身标志为准——父组隐藏后再单独打开子节点眼睛必须真的显示，
+		// 祖先隐藏不能无条件压制（组的骨骼已恒可见，见 types/group.js setup）。
+		// 判定收敛到 OutlinerNode.isEffectivelyVisible()，与合批路径共用同一口径。
+		element.mesh.visible = element.isEffectivelyVisible({
+			ignore_ancestor_hide: settings.community_locked_ignore_ancestor_hide.value,
+			lock_blocks_visibility: settings.community_lock_blocks_visibility.value,
+		});
 
 		this.dispatchEvent('update_visibility', {element});
 	}
@@ -875,9 +870,10 @@ export function toggleElementProperty(key) {
 	}
 	// 反馈#154：可见性开关作用到组时必须级联到全部后代（与大纲眼睛开关语义一致），
 	// 否则只翻转组自身标志，子组/子块/定位器仍然显示。
-	// 社区版开关 community_group_hide_cascade（默认关）：关闭时不做级联，只改选中节点自己的标志
-	// （组自身标志经 group.js updateVisibility 隐藏其整棵子树＝原版语义）。
-	if (key === 'visibility' && Settings.get('community_group_hide_cascade')) {
+	// 反馈#406：级联不再挂在 community_group_hide_cascade（默认关）后面——组骨骼已恒可见，
+	// 只改组自身标志在视口里没有任何效果；该开关现在只决定眼睛恢复时是否保留后代原隐藏状态
+	// （见 dragToggle），与 #400 让眼睛级联无条件执行保持一致。
+	if (key === 'visibility') {
 		let descendants = [];
 		affected.forEach(element => {
 			if (!(element instanceof Group)) return;

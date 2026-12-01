@@ -206,7 +206,7 @@
 	"settings.community_delete_empty_groups": "刪除空群組",
 	"settings.community_delete_empty_groups.desc": "社群版功能。一次刪除所有選中的、內部沒有任何子元素的空群組，刪除前會列出將被刪除的群組供確認（可復原）。預設關閉：關閉時該右鍵項不出現（原版行為，需要逐個選取刪除）。",
 	"settings.community_group_hide_cascade": "群組隱藏串聯隱藏後代",
-	"settings.community_group_hide_cascade.desc": "社群版功能。隱藏群組時把可見性旗標寫進全部後代（子群組、方塊、定位器），再次顯示時一起恢復，隱藏一個群組與逐個隱藏子元素的結果一致。預設關閉：只改被點的群組自身的旗標，由場景圖隱藏它的整棵子樹，後代旗標保持不變（原版行為）。",
+	"settings.community_group_hide_cascade.desc": "社群版功能。隱藏群組時一律把可見性旗標寫進全部後代（子群組、方塊、定位器），本開關只決定「再次顯示時怎麼恢復」。預設關閉：按各後代原本的可見性逐個還原，先前手動隱藏的子元素保持隱藏。開啟：全部後代一律恢復為可見。",
 	"settings.community_group_lock_cascade": "群組鎖定串聯與單獨解鎖",
 	"settings.community_group_lock_cascade.desc": "社群版功能。鎖定群組時把 locked 旗標寫進群組內當時存在的全部後代，整組內容都不可選取、不可變換；想只放開其中一部分時單獨點那個子群組的鎖即可，判定只看節點自己的旗標，父群組仍鎖著也不會重新蓋住它。預設關閉：鎖定只作用於被點的那一行，群組內的方塊仍可選取（原版行為）。",
 	"settings.community_toggle_visibility_group": "快速鍵「切換可見」對群組生效",

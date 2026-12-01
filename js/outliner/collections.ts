@@ -243,11 +243,10 @@ export class Collection {
 	}
 	/**
 	 * 反馈#406：独显时必须保持可见的节点 = 集合成员 ∪ 成员的祖先节点。
-	 * community_group_hide_cascade 默认关闭时，祖先组的 visibility=false 会在场景图层面把整棵
-	 * 子树的 mesh 一并隐藏（`js/outliner/types/group.js` updateVisibility 按组自身标志设置骨骼
-	 * 可见性），独显只把成员自己的标志置 true 是看不到的——表现为「独显后视口完全空白」。
-	 * 让成员的祖先链保持打开，成员才真的出现在视口里；「父隐藏则子隐藏」的普通语义不受影响
-	 * （这里只在独显期间临时改写标志，退出独显即恢复）。
+	 * 组骨骼恒可见后（`js/outliner/types/group.js`），成员自身标志为 true 就足以显示；
+	 * 把祖先链一起置 true 是为了独显期间大纲/骨骼状态与视口一致（祖先组不残留隐藏态），
+	 * 也让成员在其祖组被单独隐藏、或祖组锁定未被改写时仍能作为独显成员出现。
+	 * 退出独显即恢复全部可见。
 	 */
 	getIsolatedVisibleNodes(): Set<OutlinerNode> {
 		let nodes = new Set<OutlinerNode>(this.getAllChildren());

@@ -392,6 +392,22 @@ export abstract class OutlinerNode {
 		}
 		return false;
 	}
+	/**
+	 * 视口可见性的唯一判定源：非合批路径（`outliner.js` updateVisibility 写 `mesh.visible`）与
+	 * 合批路径（`cube_batcher.ts` effectiveVisible）都必须调本方法，两条渲染路径口径不得分裂。
+	 * 反馈#406：组的骨骼节点恒可见（`types/group.js` setup），隐藏组靠级联把 visibility 写进
+	 * 全部后代，因此元素级只看自己的标志——父组隐藏后用户单独打开子对象眼睛必须真的显示
+	 * （上游 #265 语义）。唯一例外是被级联跳过的锁定后代（#254）：自身标志仍是 true，
+	 * 只能靠祖先隐藏兜底，且受两个社区开关控制。
+	 * @param options 两个社区开关的当前取值，由调用方传入（本文件不引 settings，避免循环依赖）
+	 */
+	isEffectivelyVisible(options: {ignore_ancestor_hide?: boolean, lock_blocks_visibility?: boolean}): boolean {
+		if (!this.visibility) return false;
+		return !(this.isEffectivelyLocked()
+			&& this.isHiddenByAncestor()
+			&& !options.ignore_ancestor_hide
+			&& options.lock_blocks_visibility);
+	}
 	
 
 	get preview_controller(): NodePreviewController {

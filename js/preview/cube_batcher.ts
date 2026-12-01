@@ -520,27 +520,17 @@ export const CubeBatcher = {
 		this.refreshSlotGeometry(slot, cube);
 	},
 
-	// 有效可见性的逐遍缓存（key = 组 uuid），每帧 watch 开头清空
-	_visible_cache: new Map<string, boolean>(),
-
 	/**
-	 * 有效可见性：除 cube 自身 mesh.visible 外，任一祖先组被隐藏（visibility === false）时
-	 * 该 cube 也不应渲染。非合批路径由场景图父级 visible 继承生效，合批后的几何是独立
-	 * mesh，必须自己算这条链——社区版开关 community_group_hide_cascade 关闭时正是靠
-	 * 组自身标志隐藏整棵子树，若不补这条链，关掉级联后隐藏组仍然看得见组内方块。
+	 * 有效可见性：与场景图路径共用 OutlinerNode.isEffectivelyVisible() 的唯一判定。
+	 * 合批后的几何是独立 mesh，不经过父级 `visible` 继承，所以必须自己取一次判定；
+	 * 但不能另算一套祖先链（旧实现无条件按祖先压制，会把「父组隐藏但用户单独打开子对象
+	 * 眼睛」的 cube 一起藏掉，反馈#406），口径分裂会让同一模型在合批开/关下表现不一致。
 	 */
 	effectiveVisible(cube) {
-		if (cube.mesh && cube.mesh.visible === false) return false;
-		return this.groupChainVisible(cube.parent);
-	},
-	groupChainVisible(node) {
-		if (!(node instanceof Group)) return true;
-		let cache = this._visible_cache;
-		let cached = cache.get(node.uuid);
-		if (cached !== undefined) return cached;
-		let visible = node.visibility !== false && this.groupChainVisible(node.parent);
-		cache.set(node.uuid, visible);
-		return visible;
+		return cube.isEffectivelyVisible({
+			ignore_ancestor_hide: settings.community_locked_ignore_ancestor_hide.value,
+			lock_blocks_visibility: settings.community_lock_blocks_visibility.value,
+		});
 	},
 
 	createBatch(material: THREE.Material, capacitySlots: number): BatchRecord {
@@ -728,8 +718,6 @@ export const CubeBatcher = {
 		}
 		if (!this.batches.size) return;
 		this._frame_no++;
-		// 组可见性可能在任意事件里变（大纲眼睛 / 集合显隐 / 快捷键），逐帧重算
-		this._visible_cache.clear();
 
 		// 新 cube 发现扫描：setup 事件触发；数量校验每 30 帧一次（Cube.all 是重建型 getter）
 		if (this._discovery_pending || (this._frame_no % 30 === 0 && Cube.all.length !== this._last_cube_count)) {
