@@ -391,6 +391,11 @@ export const SmartCopyGroup = {
 	/** 本次编辑由本模块新建的对侧节点，避免结构同步与几何同步重复处理 */
 	created_nodes: null as Set<UUID> | null,
 	/**
+	 * 反馈#407/#409：本次编辑新建的「源节点 → 各成员里的副本」配对（源 uuid → 成员 uuid → 副本）。
+	 * 结构同步要给对侧节点找落点时用它是新节点的身份表，避免按活树下标猜。
+	 */
+	created_pairs: null as Map<UUID, Map<UUID, OutlinerNode>> | null,
+	/**
 	 * 反馈#349：initEdit 为对侧节点写过 pre 快照的节点。
 	 * 删除动作会在 finishEdit 之前清空 aspects 列表，pre 快照里的对侧节点于是「pre 有、post 没有」，
 	 * undo 系统会把它们当成要删除的节点——重做时幸存组的内容跟着一起消失。收尾时把仍活着的补进 post。
@@ -504,6 +509,7 @@ export const SmartCopyGroup = {
 		this.pre_root_transforms = new Map();
 		this.pre_group_transforms = new Map();
 		this.created_nodes = new Set();
+		this.created_pairs = new Map();
 		this.edit_attrs_linked = true;
 		if (typeof Group == 'undefined' || !Group.all.length) return;
 		// 本次编辑涉及的链接 id：候选节点所在的成员根；结构编辑（大纲拖放/删除）在编辑前
@@ -605,6 +611,39 @@ export const SmartCopyGroup = {
 	},
 
 	/**
+	 * 反馈#407/#409：源节点对应的对侧节点——按 initEdit 记下的身份表配对，绝不看活树下标。
+	 *
+	 * 结构编辑里两侧的树是**先后**变形的：源侧已经把块从子组 A 摘除/把子组换了顺序，对侧还
+	 * 停在编辑前的样子。此时拿源侧「编辑后的新下标」在活树上走（`nodeAtPath(member, …)`）会
+	 * 整体错一格：块从大组移进子组时，对侧的同一位置还坐着这个块自己（不是 Group，被跳过），
+	 * 于是对侧那块留在原处=「子组里的块被解析到大组里」（#407）；子组整体重排时下标 0/1 互换，
+	 * 对侧子组里的块被塞进另一个子组（#409）。
+	 * 身份表有两条：`pre_paths`/`pre_index`（编辑前的路径 → 节点）覆盖既有节点，
+	 * `created_pairs`（源 uuid → 成员 uuid → 副本）覆盖本次新建的节点。
+	 */
+	counterpartIn(source: OutlinerNode, member: Group): OutlinerNode | undefined {
+		let created = this.created_pairs?.get(source.uuid)?.get(member.uuid);
+		if (created && isInTree(created)) return created;
+		let path = this.pre_paths?.get(source.uuid);
+		if (!path) return;
+		let index = this.pre_index?.get(linkId(member));
+		return index?.get(member.uuid + '|' + path.join(','));
+	},
+
+	/**
+	 * 源节点的落点父级在对侧是谁：先按身份配对（`counterpartIn`），配不到才退回按源侧新下标
+	 * 在活树上走（源侧父级本就不在成员里等异常情形，保持旧行为）。
+	 */
+	targetParentFor(source: OutlinerNode, member: Group, fallback_path: number[]): OutlinerNode | undefined {
+		let parent = source.parent;
+		if (parent instanceof OutlinerNode) {
+			let target = this.counterpartIn(parent, member);
+			if (target) return target;
+		}
+		return nodeAtPath(member, fallback_path);
+	},
+
+	/**
 	 * 新节点（新建/复制/拖入）在其它成员的同一位置生成镜像副本（反馈#305 复报第 2 点）。
 	 * 反馈#305 复报第 5 轮②：只建**这一层**。早前整棵深拷贝节点子树，于是「组内选中几个块
 	 * Ctrl+G 到新建组」时，对侧既得到新组（含被搬进去的那几个块的副本），又保留着原来那几个块
@@ -629,11 +668,17 @@ export const SmartCopyGroup = {
 		let changed = false;
 		for (let member of members) {
 			if (member === root) continue;
-			let target = nodeAtPath(member, parent_path);
+			// 反馈#407：落点父级按身份配对取（新建组的子节点随后要靠这份配对继续往下落）
+			let target = this.targetParentFor(node, member, parent_path);
 			if (!(target instanceof Group)) continue;
 			let clone = this.cloneMirrored(node, target, false);
 			placeAtIndex(clone, target, index);
 			created.add(clone.uuid);
+			if (this.created_pairs) {
+				let pairs = this.created_pairs.get(node.uuid) ?? new Map<UUID, OutlinerNode>();
+				this.created_pairs.set(node.uuid, pairs);
+				pairs.set(member.uuid, clone);
+			}
 			this.registerCreatedNodes(clone, aspects);
 			changed = true;
 		}
@@ -677,10 +722,13 @@ export const SmartCopyGroup = {
 				if (!counterpart || counterpart === node) continue;
 				// 两侧都被用户拖动时各自保留自己的位置
 				if (node_ids.has(counterpart.uuid)) continue;
-				let target = nodeAtPath(member, parent_path);
+				// 反馈#407/#409：落点父级按身份配对取，不用源侧的新下标在活树上走
+				let target = this.targetParentFor(node, member, parent_path);
 				if (!(target instanceof Group)) continue;
-				let current_path = nodePath(counterpart, member);
-				if (current_path && pathsEqual(current_path, new_path)) continue;
+				// 对侧已经停在目标父级的同一位置就不用搬。这里不能拿「对侧的活树路径」去和
+				// 「源侧的新路径」比（反馈#409：两侧子组顺序本来就可能不同，那个比较恒不相等；
+				// 反过来在块换了父级的场合又会误判成「已就位」而漏搬）。
+				if (counterpart.parent === target && target.children.indexOf(counterpart) === index) continue;
 				operations.push({counterpart, target, index});
 			}
 		}
@@ -1079,6 +1127,7 @@ export const SmartCopyGroup = {
 			this.pre_root_transforms = null;
 			this.pre_index = null;
 			this.created_nodes = null;
+			this.created_pairs = null;
 			this.pre_snapshots = null;
 			this.edit_attrs_linked = true;
 			return;
@@ -1179,6 +1228,7 @@ export const SmartCopyGroup = {
 			this.pre_group_transforms = null;
 			this.pre_index = null;
 			this.created_nodes = null;
+			this.created_pairs = null;
 			this.pre_snapshots = null;
 			this.edit_attrs_linked = true;
 			return;
@@ -1369,6 +1419,7 @@ export const SmartCopyGroup = {
 		this.pre_group_transforms = null;
 		this.pre_index = null;
 		this.created_nodes = null;
+		this.created_pairs = null;
 		this.pre_snapshots = null;
 		this.edit_attrs_linked = true;
 	},
