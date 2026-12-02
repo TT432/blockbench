@@ -541,10 +541,14 @@ export class ReferenceImage {
 			if (this.selected) {
 				this.node.style.clipPath = '';
 			} else {
-				let offset_top = preview.node.offsetTop - this.node.offsetTop;
-				let offset_right = preview.node.clientWidth + preview.node.offsetLeft - this.node.offsetLeft;
-				let offset_bottom = preview.node.clientHeight + preview.node.offsetTop - this.node.offsetTop;
-				let offset_left = preview.node.offsetLeft - this.node.offsetLeft;
+				// .split_screen_wrapper 是定位元素，分屏时它才是 preview.node 的 offsetParent，
+				// 偏移量要连父容器的偏移与边框一起算，否则参考图裁剪范围整体偏掉
+				let preview_left = preview.node.offsetLeft + (Preview.split_screen.enabled ? preview.node.parentElement.offsetLeft + preview.node.parentElement.clientLeft : 0);
+				let preview_top = preview.node.offsetTop + (Preview.split_screen.enabled ? preview.node.parentElement.offsetTop + preview.node.parentElement.clientTop : 0);
+				let offset_top = preview_top - this.node.offsetTop;
+				let offset_right = preview.node.clientWidth + preview_left - this.node.offsetLeft;
+				let offset_bottom = preview.node.clientHeight + preview_top - this.node.offsetTop;
+				let offset_left = preview_left - this.node.offsetLeft;
 				this.node.style.clipPath = `rect(${offset_top}px ${offset_right}px ${offset_bottom}px ${offset_left}px) view-box`;
 			}
 

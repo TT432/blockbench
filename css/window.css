@@ -127,6 +127,8 @@
 	}
 	.split_screen_wrapper {
 		cursor: inherit;
+		position: relative;
+		z-index: 1;
 	}
 	#preview.image_mode > .single_canvas_wrapper,
 	#preview.image_mode > .split_screen_wrapper {

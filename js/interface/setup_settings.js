@@ -466,7 +466,7 @@ function setupSettings() {
 	}});
 
 	// 反馈#346：顶点捕捉平移组内元素时，所选组的枢轴点是否跟着一起平移（默认关闭，保持上游语义：
-	// 枢轴点留在原地）。生效点见 vertex_snap.js moveElements() → translateGroupPivots()。
+	// 枢轴点留在原地）。生效点见 vertex_snap.js moveElements() → computeGroupParentDelta()。
 	new Setting('community_vertex_snap_group_pivot_follow', {category: 'community', value: false});
 
 	// 默认关闭（用户要求全部默认关）：粘贴结构时不携带贴图，回到上游行为。

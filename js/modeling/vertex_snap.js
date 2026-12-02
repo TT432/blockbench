@@ -48,44 +48,35 @@ function saveRotateOptions(form) {
 const CORNER_AXIS_MAP = [[1,1,1],[1,1,0],[1,0,1],[1,0,0],[0,1,0],[0,1,1],[0,0,0],[0,0,1]];
 
 /**
- * 反馈#346：把已选中组的枢轴点整体平移一段世界位移（「顶点捕捉时组枢轴点跟随」）。
+ * 反馈#346 / #412：把一段世界位移换算成组所在「父空间」的位移（「顶点捕捉时组枢轴点跟随」）。
  *
- * 元素与组的坐标都是绝对存储的（骨骼格式下子节点由自身 origin 定位，mesh 局部坐标按父组
- * origin 反算），所以只改组的 origin 不会带动内容——平移元素的是调用方，这里只负责让枢轴点
- * 跟着走，两边都是同一段位移，枢轴点相对内容的偏移因此保持不变。
- *
- * 世界位移 → 存储坐标的换算与 snap() 里「移动枢轴点」分支（transferOrigin）完全同一套：
- * 先按 mesh 父级的逆变换取父空间坐标，父节点用绝对位置存法时再加回父 origin。
- * 两阶段执行（先全部算好新值再写入）：同时选中父子组时，先改父组 origin 会让子组的
- * mesh 世界坐标带上这段位移，逐个写入会算成两段。
+ * 组的世界位移是父级变换作用于父空间位移的结果，所以把前后两个世界位置都换算到父空间再相减：
+ * 差值自动消去父 origin，同时兼容父级旋转与缩放（骨骼架构的绝对位置存法也不用另加父 origin）。
+ * 组与元素坐标都是绝对存储的（子级 mesh 局部坐标按父 origin 反算），同一段父空间位移既能
+ * 平移组的枢轴点，也能让组内元素跟着走同样的世界位移；调用方先全部算好再写入，
+ * 父子组同时选中时不会算成两段。
  */
-function translateGroupPivots(world_delta, ignore_axis) {
-	let targets = [];
-	Vertexsnap.groups.forEach((group) => {
-		if (!group.mesh) return;
-		group.mesh.updateWorldMatrix(true, false);
-		let vec = group.mesh.getWorldPosition(new THREE.Vector3()).add(world_delta);
-		if (group.mesh.parent) {
-			group.mesh.parent.updateWorldMatrix(true, false);
-			group.mesh.parent.worldToLocal(vec);
-		} else {
-			vec.sub(Canvas.scene.position);
-		}
-		// 反馈#375：与 snap() 的枢轴分支同一判据——只有 mesh 真的挂在「绝对位置」父组 mesh 下时
-		// 才加回父 origin；非骨骼架构造型里组 origin 本身就是绝对坐标（见 snap() 内注释）
-		if (Format.bone_rig
-			&& group.parent instanceof OutlinerNode
-			&& group.parent.getTypeBehavior('parent')
-			&& group.parent.getTypeBehavior('use_absolute_position')) {
-			vec.x += group.parent.origin[0];
-			vec.y += group.parent.origin[1];
-			vec.z += group.parent.origin[2];
-		}
-		targets.push([group, clampIgnoredAxes(vec, group, ignore_axis)]);
-	});
-	targets.forEach(([group, vec]) => {
-		group.origin.V3_set(vec);
-	});
+function computeGroupParentDelta(group, world_delta, ignore_axis) {
+	if (!group.mesh) return null;
+	refreshNodeWorldMatrix(group);
+	let before_world = group.mesh.getWorldPosition(new THREE.Vector3());
+	let after_world = before_world.clone().add(world_delta);
+	let before_local = before_world.clone();
+	let after_local = after_world.clone();
+	if (group.mesh.parent) {
+		group.mesh.parent.updateWorldMatrix(true, false);
+		group.mesh.parent.worldToLocal(before_local);
+		group.mesh.parent.worldToLocal(after_local);
+	} else {
+		before_local.sub(Canvas.scene.position);
+		after_local.sub(Canvas.scene.position);
+	}
+	let delta = after_local.sub(before_local);
+	// 反馈#350：忽略的轴不能带着枢轴点走，与写 origin 的判据同一口径
+	if (ignore_axis?.x) delta.x = 0;
+	if (ignore_axis?.y) delta.y = 0;
+	if (ignore_axis?.z) delta.z = 0;
+	return delta;
 }
 
 /**
@@ -842,6 +833,16 @@ export const Vertexsnap = {
 
 		function moveElements(global_delta) {
 			let moved = false;
+			// 反馈#412：跟随模式下先为每个最外层组算好父空间位移（改任何元素/组之前预计算），
+			// 元素与枢轴点共用同一段位移；父子组同时选中时也不会叠加成两段
+			const follow_group_pivots = Vertexsnap.groups.length && settings.community_vertex_snap_group_pivot_follow.value;
+			let followed_groups = follow_group_pivots ? getOutermostNodes(Vertexsnap.groups) : [];
+			let group_deltas = new Map();
+			let moved_groups = new Set();
+			followed_groups.forEach((group) => {
+				let delta = computeGroupParentDelta(group, global_delta, options.ignore_axis);
+				if (delta) group_deltas.set(group, delta);
+			});
 			Vertexsnap.elements.forEach(function(obj) {
 				var local_offset = new THREE.Vector3().copy(global_delta)
 
@@ -857,13 +858,24 @@ export const Vertexsnap = {
 					moved = true;
 
 				} else {
-					if (Format.bone_rig && obj.parent instanceof Group) {
-						var q = obj.mesh.parent.getWorldQuaternion(Reusable.quat1).invert();
-						local_offset.applyQuaternion(q);
+					// 反馈#412：元素归某个「跟随组」管时用该组的父空间位移。组的 origin 也被同样
+					// 平移（见下方 forEachChild），组有旋转时两边位移才会合成同一段世界位移；
+					// 这里已按忽略轴置零，不能再乘元素父级旋转的逆（会变成第二段位移而错位）
+					let owner_group = follow_group_pivots
+						? followed_groups.find(group => groupTransformAppliesToContent(group) && obj.isChildOf(group, 128))
+						: null;
+					if (owner_group && group_deltas.has(owner_group)) {
+						local_offset.copy(group_deltas.get(owner_group));
+						moved_groups.add(owner_group);
+					} else {
+						if (Format.bone_rig && obj.parent instanceof Group) {
+							var q = obj.mesh.parent.getWorldQuaternion(Reusable.quat1).invert();
+							local_offset.applyQuaternion(q);
+						}
+						// 反馈#350：忽略轴必须在写 origin 之前生效——否则方块的枢轴点在被忽略的轴上
+						// 仍然跟着走，与「忽略该轴」的语义相反（几何不动、枢轴点漂走）
+						ignoreVectorAxes(local_offset);
 					}
-					// 反馈#350：忽略轴必须在写 origin 之前生效——否则方块的枢轴点在被忽略的轴上
-					// 仍然跟着走，与「忽略该轴」的语义相反（几何不动、枢轴点漂走）
-					ignoreVectorAxes(local_offset);
 					if (obj instanceof Cube && Format.rotate_cubes) {
 						obj.origin.V3_add(local_offset);
 					}
@@ -879,9 +891,15 @@ export const Vertexsnap = {
 				}
 			})
 			// 反馈#346：内容确实平移了才动组枢轴点——空组或元素没被移动时不该让枢轴点自己跑
-			if (moved && Vertexsnap.groups.length && settings.community_vertex_snap_group_pivot_follow.value) {
-				// 反馈#350：忽略的轴同样不能带着组枢轴点走
-				translateGroupPivots(global_delta, options.ignore_axis);
+			if (moved && follow_group_pivots) {
+				followed_groups.forEach((group) => {
+					let delta = group_deltas.get(group);
+					if (!delta) return;
+					// 反馈#412：组的变换作用于内容却没移动任何元素（如元素不在组内/都没选中）时，
+					// 单独挪组枢轴点会把内容推走，跳过；其余情况连同所有嵌套后代子组一起平移
+					if (groupTransformAppliesToContent(group) && !moved_groups.has(group)) return;
+					group.forEachChild(g => { g.origin.V3_add(delta); }, Group, true);
+				});
 			}
 		}
 
