@@ -525,11 +525,13 @@ export const CubeBatcher = {
 	 * 合批后的几何是独立 mesh，不经过父级 `visible` 继承，所以必须自己取一次判定；
 	 * 但不能另算一套祖先链（旧实现无条件按祖先压制，会把「父组隐藏但用户单独打开子对象
 	 * 眼睛」的 cube 一起藏掉，反馈#406），口径分裂会让同一模型在合批开/关下表现不一致。
+	 * 反馈#421：锁定显隐的两个旧开关已合并为唯一开关 `community_locked_keep_visibility`
+	 * （未注册时 `Settings.get` 返回 undefined，按关闭处理），与视口路径 outliner.js
+	 * updateVisibility 传同一取值；传旧参数名会读到已删 Setting 的 `.value` 抛 TypeError。
 	 */
 	effectiveVisible(cube) {
 		return cube.isEffectivelyVisible({
-			ignore_ancestor_hide: settings.community_locked_ignore_ancestor_hide.value,
-			lock_blocks_visibility: settings.community_lock_blocks_visibility.value,
+			keep_visibility: typeof Settings != 'undefined' && !!Settings.get('community_locked_keep_visibility'),
 		});
 	},
 

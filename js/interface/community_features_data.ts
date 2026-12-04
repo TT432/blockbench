@@ -45,6 +45,16 @@ export const COMMUNITY_FEATURES: CommunityFeature[] = [
 		toggle: '设置 → 社区版功能 → 编辑 → 尺寸：锁定到自身轴（默认关闭；与元素面板「尺寸」行尾的锁按钮为同一个开关）',
 	},
 	{
+		id: 'scale_own_stitch',
+		name: '缩放的「按方块自身对称并衔接交界」',
+		area: '编辑模式',
+		kind: '新增',
+		entry: '菜单栏 变换 → 缩放... 打开的缩放对话框 →「缩放方式」里多出的第三项按钮',
+		summary: '选中这一项后，缩放变成「每个方块各自绕自身中心对称变厚变薄」：方块不会被整体推离原位，也不会互相挤成一团；原本相贴的方块在缩完后重新首尾贴合（只在同一父组内、沿当前轴相贴且另两轴投影有重叠的方块之间衔接），整段选择缩完后仍以原来的中心位置为中心。对话框里的「原点」值对这一项不起作用。',
+		compare: '原版缩放只有「元素枢轴」与「选择中心」两种方式，缩小后相邻方块之间会留缝、放大后会互相穿插，需要手动补位置。',
+		toggle: 'community_size_own_scale_stitch',
+	},
+	{
 		id: 'mirror_painting_axis_plane',
 		name: '镜像绘画的轴面对称',
 		area: '绘画模式',
@@ -201,6 +211,16 @@ export const COMMUNITY_FEATURES: CommunityFeature[] = [
 		summary: '对选中的组执行切换可见时，组标志、全部后代与大纲眼睛同步翻转。',
 		compare: '原版该快捷键只对块生效，选中的组没有反应。',
 		toggle: 'community_toggle_visibility_group',
+	},
+	{
+		id: 'locked_keep_visibility',
+		name: '锁定元素保留显隐',
+		area: '编辑模式',
+		kind: '修改',
+		entry: '大纲 元素/组行尾的锁图标（高级标记）；锁上之后再用大纲眼睛、可见性快捷键（编辑 → 属性 → 可见性）或集合显隐去切它',
+		summary: '锁定一个元素或组时，把它此刻的显隐一起定格：锁上时是显示的，之后隐藏祖先组也不会把它一起藏掉，大纲眼睛与可见性快捷键同样改不动它；锁上时是隐藏的，解锁前一直隐藏。解锁后立刻恢复与祖先组、集合显隐的联动，隐藏组也会重新作用到它。',
+		compare: '原版锁定只阻止选择与变换，显隐始终跟随祖先组、大纲眼睛与集合显隐；这里让锁定同时冻结当时的显隐（原来的「锁定元素免疫组隐藏」与「锁定元素禁止切换可见性」两个开关已合并成本项）。',
+		toggle: 'community_locked_keep_visibility',
 	},
 	{
 		id: 'collection_isolate',

@@ -443,9 +443,10 @@ export class NodePreviewController extends EventSystem {
 		// 反馈#265 / #406：除该例外一律以自身标志为准——父组隐藏后再单独打开子节点眼睛必须真的显示，
 		// 祖先隐藏不能无条件压制（组的骨骼已恒可见，见 types/group.js setup）。
 		// 判定收敛到 OutlinerNode.isEffectivelyVisible()，与合批路径共用同一口径。
+		// 反馈#421：唯一社区开关 community_locked_keep_visibility（锁定即冻结当前显隐），
+		// 这里不再读那两个互相抵消的旧开关。
 		element.mesh.visible = element.isEffectivelyVisible({
-			ignore_ancestor_hide: settings.community_locked_ignore_ancestor_hide.value,
-			lock_blocks_visibility: settings.community_lock_blocks_visibility.value,
+			keep_visibility: OutlinerNode.lockedKeepsVisibility(),
 		});
 
 		this.dispatchEvent('update_visibility', {element});
@@ -841,13 +842,12 @@ export function stopRenameOutliner(save) {
 	}
 }
 /**
- * 反馈#265（二次）：锁定是否冻结可见性操作（设置 community_lock_blocks_visibility）。
- * 开启（默认，#254 语义）时锁定元素（含祖先组锁定）不受大纲眼睛 / 可见性快捷键 / 集合显隐影响；
- * 关闭后锁定只阻止选择与变换，可见性操作照常生效（上游语义）。locked 键本身永远可操作，
- * 否则锁定后无法解锁。
+ * 反馈#421：锁定是否冻结可见性（唯一开关 community_locked_keep_visibility）。
+ * 开启时锁定节点同时锁定它当前的显隐状态：大纲眼睛 / 可见性快捷键 / 集合显隐都不再改写它，
+ * 解锁后才恢复联动。`locked` 键本身永远可操作，否则锁定后无法解锁。
  */
 function lockedEditable(key) {
-	return key === 'locked' || (key === 'visibility' && !settings.community_lock_blocks_visibility.value);
+	return key === 'locked' || (key === 'visibility' && !OutlinerNode.lockedKeepsVisibility());
 }
 export function toggleElementProperty(key) {
 	// 反馈#167：Outliner.selected 只含元素，组在 Group.multi_selected 中；
@@ -860,7 +860,9 @@ export function toggleElementProperty(key) {
 	}
 	// 反馈#254：锁定节点（自身或祖先组锁定）不受批量属性切换影响。
 	// key = 'locked' 例外：否则锁定后无法再从工具栏解锁。
-	let affected = nodes.filter(element => element[key] != undefined && (!element.isEffectivelyLocked() || lockedEditable(key)));
+	// 反馈#421：可见性还跳过被锁定祖先保护的子树（锁定组＝冻结它当前的显隐）。
+	let affected = nodes.filter(element => element[key] != undefined && (!element.isEffectivelyLocked() || lockedEditable(key))
+		&& !(key === 'visibility' && element.getLockedVisibilityAncestor()));
 	if (!affected.length) return;
 	var state = affected[0][key];
 	if (typeof state === 'number') {
@@ -879,8 +881,10 @@ export function toggleElementProperty(key) {
 			if (!(element instanceof Group)) return;
 			element.forEachChild(child => {
 				// 反馈#254：锁定后代不参与级联改写（隐藏父组仍由 three.js 父级 visible 继承生效）
-				// 反馈#265（二次）：关闭「锁定冻结可见性」后，锁定后代重新参与级联。
-				if (child.visibility != undefined && !affected.includes(child) && (!child.isEffectivelyLocked() || lockedEditable(key))) descendants.push(child);
+				// 反馈#421：锁定即冻结显隐——被锁定祖先保护的整棵子树都不改写，
+				// 否则「锁定组保留当前显示状态」会被上层组的级联冲掉。
+				if (child.visibility != undefined && !affected.includes(child) && (!child.isEffectivelyLocked() || lockedEditable(key))
+					&& !child.getLockedVisibilityAncestor(element)) descendants.push(child);
 			});
 		});
 		affected.push(...descendants);
@@ -903,6 +907,11 @@ export function toggleElementProperty(key) {
 			element[key] = state;
 		}
 	})
+	// 反馈#421：锁定写入后立刻定格显隐快照（解锁则清空，恢复与祖先联动）。
+	if (key === 'locked') {
+		affected.forEach(element => element.captureLockedVisibility());
+		Canvas.updateVisibility()
+	}
 	if (key === 'visibility') {
 		Canvas.updateVisibility()
 	}
@@ -1316,7 +1325,10 @@ BARS.defineActions(function() {
 			Undo.initEdit({outliner: locked_groups.length > 0, elements: locked});
 			[...locked, ...locked_groups].forEach(el => {
 				el.locked = false;
+				// 反馈#421：解锁清空显隐快照，恢复与祖先的显隐联动。
+				el.captureLockedVisibility();
 			})
+			Canvas.updateVisibility();
 			Undo.finishEdit('Unlock everything')
 		}
 	})
@@ -1346,6 +1358,10 @@ BARS.defineActions(function() {
 					type_options[type] = OutlinerElement.types[type].display_name || OutlinerElement.types[type].name;
 				}
 			}
+			// 反馈#427：元素类型表只遍历 OutlinerElement.types，Group 直接继承 OutlinerNode 不在其中，
+			// 所以下拉里原本没有「文件夹／分组」，集合也就无法只加入一个文件夹节点本身。补这一项，
+			// 文案复用已有的 data.group（en「Group」/ zh「分组」）。
+			type_options.group = tl('data.group');
 			new Dialog({
 				id: 'selection_creator',
 				title: 'dialog.select.title',
@@ -1419,8 +1435,10 @@ BARS.defineActions(function() {
 					// 反馈#405：名称过滤同时匹配组/骨骼名（骨骼 = Group，名字不在 Outliner.elements 里，
 					// 旧实现只用元素名过滤，骨骼关键词永远匹配不到）。命中的组随 returnResult 一起返回，
 					// 集合的「添加过滤器」才能把骨骼/组加进集合内容。
+					// 反馈#427：type == 'group' 时只收组节点本身（不展开成员），集合因此可以只加入文件夹。
+					let groups_only = formData.type == 'group';
 					let matched_groups = [];
-					if (name_seg && formData.type == 'all') {
+					if ((name_seg && formData.type == 'all') || groups_only) {
 						let group_array = Group.all.slice();
 						if (formData.group && selected_groups.length) {
 							group_array = selected_groups.slice();
@@ -1432,7 +1450,11 @@ BARS.defineActions(function() {
 							group_array = group_array.filter(group => group.selected);
 						}
 						group_array.forEach(group => {
-							if (group.name.toUpperCase().includes(name_seg) === false) return;
+							if (groups_only) {
+								// 组没有 faces / color，纹理与颜色条件对组不适用（留空即可），名称与随机几率照常生效。
+								if (name_seg && group.name.toUpperCase().includes(name_seg) === false) return;
+								if (Math.random() > formData.random/100) return;
+							} else if (group.name.toUpperCase().includes(name_seg) === false) return;
 							if (formData.mode == 'remove') {
 								group.unselect(false);
 								return;
@@ -1445,9 +1467,10 @@ BARS.defineActions(function() {
 						// 反馈#405：有结果回调（集合「添加过滤器」）时不要顺带改动大纲选中态——
 						// multiSelect() 会把组的子孙也塞进 Outliner.selected，那些元素会被当成额外结果
 						// 重复加进集合内容。这里只把命中的组交给回调。
-						let result_groups = selected_groups.slice();
+						// 反馈#427：只加文件夹时结果只取过滤器命中的组，不掺入打开对话框前的大纲选中项。
+						let result_groups = groups_only ? [] : selected_groups.slice();
 						matched_groups.forEach(group => { if (!result_groups.includes(group)) result_groups.push(group); });
-						options.returnResult({elements: Outliner.selected, groups: result_groups});
+						options.returnResult({elements: groups_only ? [] : Outliner.selected, groups: result_groups});
 
 					} else {
 						// 普通「选择」路径：命中的组/骨骼真的选中，用户能看到结果。
@@ -1752,7 +1775,8 @@ Interface.definePanels(function() {
 						if (e2.target.classList.contains('outliner_toggle') && e2.target.getAttribute('toggle') == key) {
 							let [node] = eventTargetToNode(e2.target);
 							if (key == 'visibility' && (e2.altKey || Pressing.overrides.alt) && !affected.length) {
-								let new_affected = Outliner.elements.filter(node => !node.selected && (!node.isEffectivelyLocked() || lockedEditable(key)));
+								let new_affected = Outliner.elements.filter(node => !node.selected && (!node.isEffectivelyLocked() || lockedEditable(key))
+									&& !(key === 'visibility' && node.getLockedVisibilityAncestor()));
 								value = !(new_affected[0] && new_affected[0][key]);
 								new_affected.forEach(node => {
 									affected.push(node);
@@ -1782,12 +1806,15 @@ Interface.definePanels(function() {
 											// 反馈#254：锁定后代不随组级联改写标志。
 											// 反馈#260：锁定键必须例外——锁定组时会把 locked 写进全部后代，
 											// 解锁时若仍按「有效锁定」过滤，后代标志永远清不掉（只能逐个手动解锁）。
-											if (child.buttons.find(b => b.id == key) && (!child.isEffectivelyLocked() || lockedEditable(key))) new_affected.push(child)
+											// 反馈#421：可见性键还要跳过被锁定祖先保护的子树（锁定＝冻结它的当前显隐）。
+											if (child.buttons.find(b => b.id == key) && (!child.isEffectivelyLocked() || lockedEditable(key))
+												&& !(key === 'visibility' && child.getLockedVisibilityAncestor(node))) new_affected.push(child)
 										});
 									}
 								} else if (node.selected && Outliner.selected.length > 1) {
 									Outliner.selected.forEach(el => {
-										if (el.buttons.find(b => b.id == key) && (!el.isEffectivelyLocked() || lockedEditable(key))) new_affected.safePush(el);
+										if (el.buttons.find(b => b.id == key) && (!el.isEffectivelyLocked() || lockedEditable(key))
+											&& !(key === 'visibility' && el.getLockedVisibilityAncestor())) new_affected.safePush(el);
 									})
 								}
 								if (key === 'visibility' && new_affected.length > 1) {
@@ -1810,6 +1837,8 @@ Interface.definePanels(function() {
 									affected.push(node);
 									previous_values[node.uuid] = node[key];
 									node[key] = (node.uuid in target_values) ? target_values[node.uuid] : value;
+									// 反馈#421：锁定/解锁立即定格或清空显隐快照。
+									if (key == 'locked') node.captureLockedVisibility();
 									if (key == 'mirror_uv' && node.preview_controller.updateUV) node.preview_controller.updateUV(node);
 								})
 								// Update
@@ -1824,7 +1853,12 @@ Interface.definePanels(function() {
 										group_aspects: {visibility: true},
 									});
 								}
-								if (key == 'locked') updateSelection();
+								if (key == 'locked') {
+									updateSelection();
+									// 反馈#421：解锁要按各自标志重新落一次可见性，
+									// 否则视口停在被清空前的锁定快照上。
+									Canvas.updateVisibility();
+								}
 							}
 						}
 					}
@@ -1841,6 +1875,8 @@ Interface.definePanels(function() {
 							affected.forEach(node => {
 								// 反馈#400：恢复方向同样是逐节点目标值，不能一律写 value
 								node[key] = (node.uuid in target_values) ? target_values[node.uuid] : value;
+								// 反馈#421：拖动预览被撤销时，锁定快照也要回到写入前的状态。
+								if (key == 'locked') node.captureLockedVisibility();
 								if (key == 'shade') node.updateElement();
 							})
 							Undo.finishEdit(`Toggle ${key} property`)

@@ -353,7 +353,7 @@ function setupSettings() {
 	new Setting('credit', 				{category: 'export', value: 'Made with Blockbench', type: 'text'});
 
 	//Community（#81：社区版改原版操作的功能开关。原设计「默认开启=社区版行为，关闭=恢复上游行为」；
-	// 用户要求「全部默认关闭」，故下列既有开关（含 4 个组主开关与 2 个锁定组成员）的默认值已翻转为
+	// 用户要求「全部默认关闭」，故下列既有开关（含 4 个组主开关与 1 个锁定显隐成员）的默认值已翻转为
 	// 关闭 = 默认走上游行为，用户按需在 设置 → 社区版功能 里逐项开启。只改默认值，不动门控逻辑。
 	// 组主开关（community_group_*）：关闭整组时成员设置读取为 false（成员自身值保留，
 	// 重新开组后恢复）；组 onChange 重放成员 onChange 使行为在对话框外切换时也即时生效。
@@ -391,17 +391,14 @@ function setupSettings() {
 	// 默认关闭（用户要求全部默认关）
 	new Setting('community_group_outliner', {category: 'community', value: false, onChange: communityGroupOnChange('community_group_outliner')});
 	new Setting('community_animate_group_multi_select', {category: 'community', value: false, group: 'community_group_outliner'});
-	// 反馈#254：锁定元素是否免疫「祖先组隐藏」。开启（默认）时，隐藏组不会连带隐藏组内被锁定的
-	// 子元素——锁定语义取「完全保护」，元素自身的 visibility 标志与渲染可见性都不被祖先改写；
-	// 关闭则回到上游语义（祖先隐藏优先，锁定子元素随组一起消失）。生效点见 outliner.js updateVisibility。
-	new Setting('community_locked_ignore_ancestor_hide', {category: 'community', value: false, group: 'community_group_outliner', onChange() {
-		if (typeof Canvas !== 'undefined') Canvas.updateVisibility();
-	}});
-	// 反馈#265（二次）：锁定是否冻结可见性操作。开启（默认，#254 语义）时，被锁定（含祖先组锁定）的
-	// 元素不受大纲眼睛、可见性快捷键、集合显隐切换影响——锁定即完全保护；关闭后锁定只阻止选择与
-	// 变换，可见性操作照常作用到锁定元素（上游语义）。生效点：outliner.js toggleElementProperty /
-	// dragToggle / updateVisibility，collections.ts toggleVisibility / isolateVisibility。
-	new Setting('community_lock_blocks_visibility', {category: 'community', value: false, group: 'community_group_outliner', onChange() {
+	// 反馈#421：锁定即冻结当前显隐（原 #254 / #265 那两个互相抵消的开关已合并为本项，唯一开关）。
+	// 开启时锁定节点连同它此刻的显隐状态一起锁住：大纲眼睛、可见性快捷键、集合显隐都不再改写它，
+	// 隐藏祖先组也不再连带改写锁定后代的显隐；解锁后清空快照、恢复联动。
+	// 默认关闭（用户要求全部默认关，与服务端实际默认值一致：value: false = 走上游行为）：
+	// 关闭时锁定只阻止选择与变换，显隐操作照常生效。生效点见 outliner.js toggleElementProperty /
+	// dragToggle / updateVisibility，collections.ts toggleVisibility / isolateVisibility，
+	// outliner_node.ts isEffectivelyVisible()（合批路径同口径）。
+	new Setting('community_locked_keep_visibility', {category: 'community', value: false, group: 'community_group_outliner', onChange() {
 		if (typeof Canvas !== 'undefined') Canvas.updateVisibility();
 	}});
 	// 反馈#154：组隐藏固定级联到全部后代（恢复上游行为），原先的「直属限定」模式已移除。
@@ -493,6 +490,11 @@ function setupSettings() {
 		}
 		if (typeof BARS !== 'undefined') BARS.updateConditions();
 	}});
+	// 反馈#426：尺寸缩放的第三种方式「按方块自身对称并衔接交界」的总闸。开启时缩放对话框的缩放方式
+	// 多出第三项：每个方块绕自身中心对称缩放，原本相邻的方块重新首尾贴合，整段选择保持原中心位置；
+	// 关闭（默认）= 对话框只有原版两项（元素枢轴 / 选择中心），残留的第三项按「元素枢轴」处理。
+	// 生效点见 scale.ts getScalePivotOptions() / getActiveScalePivot()；本项没有独立按钮或 Action。
+	new Setting('community_size_own_scale_stitch', {category: 'community', value: false});
 	// 反馈#303：「跟随」空间模式（#275/#281/#290/#294）做成社区版开关，默认关闭。
 	// 关闭时移动/旋转工具栏的下拉里不出现「跟随」、已选中的跟随态回落全局、跟随源清空；
 	// 生效点见 transform.js 两个 BarSelect 的 follow 选项条件与 follow_space.ts isFollowSelected()。

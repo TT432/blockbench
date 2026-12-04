@@ -554,6 +554,9 @@ export const Screencam = {
 			NoAAPreview.setProjectionMode(vars.preview.isOrtho);
 
 			vars.recording = true;
+			// #423：取帧期间切到上游单遍基材质（导出帧里不再出现 opaque/translucent 双遍 +
+			// depthWrite=false），结束/异常时在 endRecording 里复位，视口口径不受影响。
+			Texture.setExportMaterialMode(true);
 			// 反馈#358：录制宏时把「点了录制按钮」记进宏步骤；回放时由宏调用同一个函数，
 			// 两边的录制路径完全一致
 			window.MacroRecorder?.onGifRecordingStart?.();
@@ -618,10 +621,16 @@ export const Screencam = {
 					}
 					NoAAPreview.controls.unlinked = false;
 				};
-				if (options.show_gizmos) {
-					record();
-				} else {
-					Canvas.withoutGizmos(record);
+				try {
+					if (options.show_gizmos) {
+						record();
+					} else {
+						Canvas.withoutGizmos(record);
+					}
+				} catch (err) {
+					// #423：取帧抛异常时也要把材质口径复位，不能让视口停在导出模式
+					Texture.setExportMaterialMode(false);
+					throw err;
 				}
 				Blockbench.setProgress(getProgress());
 				vars.frame_label.textContent = vars.frames + ' - ' + (vars.interval*vars.frames/1000).toFixed(2) + 's';
@@ -641,6 +650,8 @@ export const Screencam = {
 			if (!vars.recording) return;
 			vars.recording = false;
 			clearInterval(vars.loop);
+			// #423：取帧结束（含取消/导出格式处理抛异常）立即恢复视口材质口径
+			Texture.setExportMaterialMode(false);
 			if (vars.frame) {
 				vars.frame.remove();
 			}

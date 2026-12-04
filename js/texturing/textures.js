@@ -13,6 +13,13 @@ import { ScopeColors } from '../multi_file_editing';
 let tex_version = 1;
 
 /**
+ * 反馈#423「导出动图时材质透明」：导出/录制取帧期间置真，让 getMaterial 退回上游口径
+ * （无参调用、单遍基材质），即不产生 render_order 的 opaque+translucent 双遍 +
+ * depthWrite=false 组合。由 js/preview/screenshot.js 的取帧流程开/关，视口默认值不变。
+ */
+let texture_export_material_mode = false;
+
+/**
  * 反馈#311：找出当前工程里用到这张贴图、需要跟着贴图尺寸修正 UV 的元素。
  * 只在「工程里有多个贴图」且不是单贴图格式时才有意义——单贴图格式改的是工程 UV 尺寸，不用逐元素改 UV。
  */
@@ -934,6 +941,12 @@ export class Texture {
 			mat.side = THREE.FrontSide;
 			return mat;
 		}
+		// #423：导出取帧期间回到上游口径（无参 getMaterial()、单遍基材质）。render_order 变体在
+		// 导出帧里会把半透明元素拆成 opaque+translucent 双遍且不写深度，实测叠成 alpha 0.75 与
+		// 面自透视，GIF 量化再按 a<127 抠洞，用户看到「材质透明」。视口渲染不受影响（标志默认关）。
+		if (texture_export_material_mode) {
+			return this.material;
+		}
 		if (render_order !== 'default') {
 			this._used_with_render_order = true;
 			// Elements with a custom render order use per-texture material variants that
@@ -993,6 +1006,16 @@ export class Texture {
 		mat.blending = this.material.blending;
 		mat.side = this.material.side;
 		return mat;
+	}
+	static setExportMaterialMode(enabled) {
+		enabled = !!enabled;
+		if (texture_export_material_mode == enabled) return;
+		texture_export_material_mode = enabled;
+		// 材质是在 updateFaces 里分配的，切换口径后要重跑一次，导出帧才会用基材质、
+		// 结束后视口才会恢复 render_order 变体。
+		if (typeof Canvas != 'undefined' && Canvas.updateAllFaces) {
+			Canvas.updateAllFaces();
+		}
 	}
 	static splitRenderOrderPasses(mesh) {
 		// Turns translucent render-order material slots into two draw passes (opaque cutout

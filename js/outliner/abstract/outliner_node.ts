@@ -12,6 +12,12 @@ export abstract class OutlinerNode {
 	parent: (OutlinerNode & OutlinerNodeParentTraits) | 'root'
 	selected: boolean
 	visibility?: boolean
+	/**
+	 * 反馈#421：锁定显隐快照。节点被锁定时记下当时的「有效显隐」，此后该节点（及其子树）
+	 * 的渲染只认这个快照，不再受祖先隐藏影响、也不随祖先显隐切换改变；解锁即清空、恢复联动。
+	 * 只在运行时存在，不写进工程文件（工程里仍然只保存 locked 与 visibility 两个标志）。
+	 */
+	lock_visibility_snapshot?: boolean
 	readonly _static: {
 		properties: any
 		temp_data: Record<string, any>
@@ -393,20 +399,81 @@ export abstract class OutlinerNode {
 		return false;
 	}
 	/**
+	 * 反馈#421：唯一开关 `community_locked_keep_visibility`——锁定即冻结当前显隐。
+	 * 未注册时 `Settings.get` 返回 undefined，按关闭处理（社区开关默认关闭）。
+	 * 本文件不 import settings，走全局 `Settings`，避免模块循环依赖。
+	 */
+	static lockedKeepsVisibility(): boolean {
+		return typeof Settings != 'undefined' && !!Settings.get('community_locked_keep_visibility');
+	}
+	/**
+	 * 反馈#421：此刻的「有效显隐」——自身标志 + 祖先隐藏 + 锁定祖先快照，不含自己的锁定快照。
+	 * 锁定发生时用它定格快照，因此「被父组隐藏时锁定」记下的就是隐藏。
+	 */
+	getCurrentVisibility(): boolean {
+		if (!this.visibility) return false;
+		if (this.isHiddenByAncestor()) return false;
+		let parent: OutlinerNode | 'root' | undefined = this.parent;
+		while (parent instanceof OutlinerNode) {
+			if (parent.locked && parent.lock_visibility_snapshot === false) return false;
+			parent = parent.parent;
+		}
+		return true;
+	}
+	/**
+	 * 读锁定显隐快照；尚未定格时（例如 locked 由非大纲入口写入）在此刻补拍一次。
+	 */
+	getLockedVisibilitySnapshot(): boolean {
+		if (typeof this.lock_visibility_snapshot != 'boolean') {
+			this.lock_visibility_snapshot = this.getCurrentVisibility();
+		}
+		return this.lock_visibility_snapshot;
+	}
+	/**
+	 * 反馈#421：`locked` 写入后由调用方立即调用——锁定瞬间定格显隐快照，解锁清空以恢复联动。
+	 */
+	captureLockedVisibility(): void {
+		this.lock_visibility_snapshot = undefined;
+		if (this.locked) this.getLockedVisibilitySnapshot();
+	}
+	/**
+	 * 反馈#421：向上找到负责冻结本节点显隐的锁定祖先（最近的 locked 节点），
+	 * `stop` 之前的祖先不参与（级联时可只冻结被锁定子树）。
+	 */
+	getLockedVisibilityAncestor(stop?: OutlinerNode | 'root'): OutlinerNode | undefined {
+		if (!OutlinerNode.lockedKeepsVisibility()) return undefined;
+		let parent: OutlinerNode | 'root' | undefined = this.parent;
+		while (parent instanceof OutlinerNode && parent !== stop) {
+			if (parent.locked) return parent;
+			parent = parent.parent;
+		}
+		return undefined;
+	}
+	/**
 	 * 视口可见性的唯一判定源：非合批路径（`outliner.js` updateVisibility 写 `mesh.visible`）与
 	 * 合批路径（`cube_batcher.ts` effectiveVisible）都必须调本方法，两条渲染路径口径不得分裂。
 	 * 反馈#406：组的骨骼节点恒可见（`types/group.js` setup），隐藏组靠级联把 visibility 写进
 	 * 全部后代，因此元素级只看自己的标志——父组隐藏后用户单独打开子对象眼睛必须真的显示
-	 * （上游 #265 语义）。唯一例外是被级联跳过的锁定后代（#254）：自身标志仍是 true，
-	 * 只能靠祖先隐藏兜底，且受两个社区开关控制。
-	 * @param options 两个社区开关的当前取值，由调用方传入（本文件不引 settings，避免循环依赖）
+	 * （上游 #265 语义）。
+	 * 反馈#421：开关开启时，锁定节点的渲染只认锁定时拍下的快照（隐藏的锁定仍隐藏、显示的锁定
+	 * 不再被祖先隐藏），锁定祖先同样冻结整棵子树；解锁后清空快照恢复联动。
+	 * @param options `keep_visibility` 由调用方传入；旧的两个开关键已废弃且被忽略，
+	 *   缺省时自行读一次设置（合批路径仍按旧参数调用，口径因此保持一致）。
 	 */
-	isEffectivelyVisible(options: {ignore_ancestor_hide?: boolean, lock_blocks_visibility?: boolean}): boolean {
-		if (!this.visibility) return false;
-		return !(this.isEffectivelyLocked()
-			&& this.isHiddenByAncestor()
-			&& !options.ignore_ancestor_hide
-			&& options.lock_blocks_visibility);
+	isEffectivelyVisible(options?: {keep_visibility?: boolean, ignore_ancestor_hide?: boolean, lock_blocks_visibility?: boolean}): boolean {
+		let keep_visibility = options?.keep_visibility;
+		if (keep_visibility == undefined) keep_visibility = OutlinerNode.lockedKeepsVisibility();
+		if (!keep_visibility) {
+			this.lock_visibility_snapshot = undefined;
+			return !!this.visibility;
+		}
+		if (this.isEffectivelyLocked()) {
+			return this.getLockedVisibilitySnapshot();
+		}
+		this.lock_visibility_snapshot = undefined;
+		let frozen_ancestor = this.getLockedVisibilityAncestor();
+		if (frozen_ancestor && !frozen_ancestor.getLockedVisibilitySnapshot()) return false;
+		return !!this.visibility;
 	}
 	
 

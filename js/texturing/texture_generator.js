@@ -722,8 +722,10 @@ export const TextureGenerator = {
 				this.mirror_x = Math.sign(this.face.uv_size[0]);
 				this.mirror_y = Math.sign(this.face.uv_size[1]);
 				this.rotation = this.face.rotation;
-				// 旋转 90/270 的面：岛与写回 UV 使用四元面方向（axes 交换），drawCubeTexture 内部会再交换绘制
-				let swap = (this.rotation % 180) != 0;
+				// 反馈#420：岛尺寸与写回 UV 矩形一律按「未旋转几何」计算，不再按 rotation 做宽高互换。
+				// 原实现按 rotation 互换：首建得到旋转后的 H×W 岛，而 applyUV 会把 rotation 归零，
+				// 再建时 rotation 已是 0 得到 W×H 岛 → 首建 ≠ 再建（用户看到「长宽弄反、再建一次就正常」）。
+				// 面上看到的贴图方向由绘制端 drawCubeTexture 的交换 + rotate 负责，那里保持不变。
 				// 本节所有尺寸均为新贴图的 UV 单位（res_multiple = 像素/UV单位），
 				// 岛尺寸对齐到新贴图的像素网格（默认分支四舍五入 #75，uv_lock 分支向上覆盖原像素域）
 				// 反馈#155：保留当前 UV 大小——岛尺寸取该面现有 UV 矩形（对齐新贴图像素网格），
@@ -746,21 +748,22 @@ export const TextureGenerator = {
 					let span_v = (Math.ceil((v0 + eh) * fy - 1e-6) - Math.floor(v0 * fy + 1e-6)) / fy;
 					let align_u = (u0 - Math.floor(u0 * fx + 1e-6) / fx);
 					let align_v = (v0 - Math.floor(v0 * fy + 1e-6) / fy);
-					this.width  = Math.ceil((swap ? span_v : span_u) * res_multiple - 1e-6) / res_multiple;
-					this.height = Math.ceil((swap ? span_u : span_v) * res_multiple - 1e-6) / res_multiple;
+					this.width  = Math.ceil(span_u * res_multiple - 1e-6) / res_multiple;
+					this.height = Math.ceil(span_v * res_multiple - 1e-6) / res_multiple;
 					// 写回 UV 时保持原分数对齐与 extent（align 为 UV 矩形相对岛左上角的右/下偏移，≥0）
-					this.align_x = (swap ? align_v : align_u);
-					this.align_y = (swap ? align_u : align_v);
-					this.extent_w = (swap ? eh : ew);
-					this.extent_h = (swap ? ew : eh);
+					this.align_x = align_u;
+					this.align_y = align_v;
+					this.extent_w = ew;
+					this.extent_h = eh;
 				} else {
 					// 默认（编号58/64/69/70/#75）：UV 大小自适应方块面实际尺寸——岛尺寸 = 面尺寸四舍五入到
 					// 像素网格（6.4→6、6.5→7；+1e-6 使浮点噪声的 x.4999999 按显示的 x.5 进位）；
 					// 写回 UV extent 不设（applyUV 回退为岛尺寸，整数、填满整个岛，与原版行为一致）：
 					// 绘制目标是整个岛，UV 必须覆盖整个岛；分数 extent 只引用岛的前段，
 					// 会在新建时产生分数 UV + 死边距（编号69），重建降采样时边缘列被挤出 UV 域导致丢线/错位（编号70）
-					let w_units = Math.abs(swap ? y : x);
-					let h_units = Math.abs(swap ? x : y);
+					// 宽高取未旋转几何的面尺寸（反馈#420：不随 rotation 互换）
+					let w_units = Math.abs(x);
+					let h_units = Math.abs(y);
 					// 钳制先于取整（与上游一致）：不足 1 像素的非零面直接占 1 像素（0.4→1），其余四舍五入
 					let w_px = w_units * res_multiple;
 					let h_px = h_units * res_multiple;

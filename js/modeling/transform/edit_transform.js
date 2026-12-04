@@ -396,23 +396,23 @@ new TransformerModule('edit', {
 			}
 
 			// 反馈#383：尺寸 gizmo 的自身轴锁定（方案②：只改每个方块自己的厚度，方块之间不移动）。
-			// 开启后 gizmo 三轴取首个所选对象的自身轴，每个对象各取与参考轴最接近的自身轴、以自身中心为枢轴
-			// 双向缩放——效果与元素面板尺寸滑条的锁一致（见 transform.js resizeOnAxis）。
+			// 开启后 gizmo 三轴取首个所选对象的自身轴，每个对象各取与参考轴最接近的自身轴。
+			// 反馈#417：缩放方式与元素面板尺寸滑条的锁一致——未按 Alt 时单边缩放（另一侧不动），
+			// 按住 Alt 才以自身中心为基准对称双边（见 transform.js resizeOnAxis）。
 			// 平面手柄（second_axis）与中心手柄（'e'）没有单一参考轴，保持原行为（未覆盖路径）。
 			let resize_lock_reference = (!second_axis && axis_number !== undefined) ? getAxisLockReference('resize_tool') : undefined;
 			if (resize_lock_reference) {
 				let lock_world_axis = getLocalAxisInWorld(resize_lock_reference, axis_number);
+				// 与未锁定路径同一口径：拖拽期间实时读 Alt（当前事件 altKey 优先，键盘状态兜底）
 				let lock_bidirectional = ((event.altKey || Pressing.overrides.alt) && BarItems.swap_tools.keybind.key != 18) !== Mesh.hasSelected();
-				// amount = 本次拖动沿参考轴的总厚度变化（向外为正）；Alt/双向时与未锁定路径一样翻倍
-				let amount = value * context.direction * (lock_bidirectional ? 2 : 1);
 				Outliner.selected.forEach(function(obj) {
 					if (!obj.getTypeBehavior('resizable')) return;
 					if (obj.from && obj.to) {
 						let target_axis = getClosestLocalAxis(obj, lock_world_axis);
 						if (target_axis == null) target_axis = axis_number;
-						// 双向分支以「拖动开始时的中心与尺寸」（temp_data.oldCenter/old_size）为基准重算 from/to，
-						// 因此每次 move 都是幂等的：中心不动，只有该轴厚度变 amount
-						obj.resize(amount/2, target_axis, false, null, true);
+						// 以「拖动开始时的中心与尺寸」（temp_data.oldCenter/old_size）为基准重算 from/to，每次 move 幂等：
+						// 双向 = 中心不动、两侧各推一半；单边 = 只推朝拖动方向的一侧，另一侧保持不动
+						obj.resize(value, target_axis, context.direction == -1, null, lock_bidirectional);
 					} else {
 						// 网格等顶点型对象没有「厚度」，按未锁定路径处理，避免锁开启后行为退化
 						obj.resize(value, axis_number, context.direction == -1, null, lock_bidirectional);

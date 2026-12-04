@@ -1301,8 +1301,12 @@ BARS.defineActions(function() {
 			let name = await Blockbench.textPrompt('Group Name', 'Animation Group');
 			if (!name) return;
 
-			Undo.initEdit({animations: [Animation.selected]});
-			Animation.selected.group_name = name;
+			// 反馈#418：创建动画组时把当前全部多选中的动画一起加入该组；没有多选则只处理当前动画
+			let animations = AnimationItem.getMultiSelected().filter(item => item instanceof Animation);
+			if (!animations.length) animations = [Animation.selected];
+
+			Undo.initEdit({animations});
+			animations.forEach(animation => { animation.group_name = name; });
 			Undo.finishEdit('Set animation length');
 		}
 	})
@@ -1976,6 +1980,40 @@ Interface.definePanels(function() {
 		return 0;
 	}
 
+	/** 反馈#424：按工程（Project）在内存里记忆动画列表滚动位置，切走再切回同一工程时恢复，不写入工程文件也不持久化 */
+	const animation_scroll_positions = new Map();
+	let animation_scroll_owner = null;
+	let animation_scroll_pending = null;
+	function animationScrollKey(project) {
+		return project ? (project.uuid || project.name || project.save_path || 'untitled') : null;
+	}
+	function animationScrollElement() {
+		return document.getElementById('animations_list');
+	}
+	function animationScrollRecord() {
+		let list = animationScrollElement();
+		if (!list || !animation_scroll_owner || animation_scroll_pending == animation_scroll_owner) return;
+		animation_scroll_positions.set(animation_scroll_owner, list.scrollTop);
+	}
+	function animationScrollRestore() {
+		if (animation_scroll_pending == null) return;
+		let key = animation_scroll_pending;
+		if (animationScrollKey(Project) != key) {
+			animation_scroll_pending = null;
+			return;
+		}
+		let list = animationScrollElement();
+		if (!list) return;
+		animation_scroll_pending = null;
+		list.scrollTop = animation_scroll_positions.get(key) || 0;
+	}
+	Blockbench.on('unselect_project', () => animationScrollRecord());
+	Blockbench.on('select_project', (data) => {
+		animation_scroll_owner = animationScrollKey(data.project);
+		animation_scroll_pending = animation_scroll_owner;
+		Vue.nextTick(animationScrollRestore);
+	});
+
 	new Panel('animations', {
 		icon: 'movie',
 		growable: true,
@@ -2004,6 +2042,18 @@ Interface.definePanels(function() {
 		],
 		component: {
 			name: 'panel-animations',
+			mounted() {
+				let key = animationScrollKey(Project);
+				if (key) {
+					animation_scroll_owner = key;
+					if (animation_scroll_pending == null && animation_scroll_positions.has(key)) animation_scroll_pending = key;
+				}
+				this.$el.querySelector('#animations_list')?.addEventListener('scroll', animationScrollRecord, {passive: true});
+				this.$nextTick(animationScrollRestore);
+			},
+			updated() {
+				animationScrollRestore();
+			},
 			data() { return {
 				animations: Animation.all,
 				animation_controllers: AnimationController.all,

@@ -182,6 +182,91 @@ function clampIgnoredAxes(vec, node, ignore_axis) {
 	return array;
 }
 
+/**
+ * 反馈#428：世界点 → 节点 origin / from-to 所在的父空间坐标（与 #412 的 move 路径同一套口径）。
+ *
+ * 节点的 origin 与 from/to 都存在「父空间」里：骨骼架构造型里父级用绝对位置时存的是模型绝对坐标，
+ * 其余情况存父级局部坐标。先用父级 mesh 的世界矩阵求逆换算一次，再按父级是否绝对位置补回父 origin，
+ * 不再像原来那样「父空间 worldToLocal」与「按格式猜绝对/相对」两套基准混着算。
+ */
+function getNodeSpacePoint(node, world_point) {
+	let vec = new THREE.Vector3().copy(world_point);
+	if (node.mesh?.parent) {
+		node.mesh.parent.updateWorldMatrix(true, false);
+		vec = node.mesh.parent.worldToLocal(vec);
+	} else {
+		vec.sub(Canvas.scene.position);
+	}
+	// 判据与 transform.js 的 changeNodeLocalPosition / getSharedCenterAlongAxis 一致：
+	// 只有骨骼架构造型的父级真的把网格挂到自己下并按绝对位置存储时，才需要加回父 origin
+	if (Format.bone_rig
+		&& node.parent instanceof OutlinerNode
+		&& node.parent.getTypeBehavior('parent')
+		&& node.parent.getTypeBehavior('use_absolute_position')) {
+		vec.x += node.parent.origin[0];
+		vec.y += node.parent.origin[1];
+		vec.z += node.parent.origin[2];
+	}
+	return vec;
+}
+
+/**
+ * 反馈#428：把一段世界位移换算成节点储存坐标里的一段位移（父级世界矩阵求逆，只取线性部）。
+ * 方向量 w = 0，所以不叠加父级平移——与 getWorldDeltaInParentSpace 同一口径。
+ */
+function getParentSpaceDelta(node, world_delta) {
+	let space = node.mesh?.parent;
+	if (!space) return world_delta.clone();
+	space.updateWorldMatrix(true, false);
+	let m = new THREE.Matrix4().copy(space.matrixWorld).invert().elements;
+	return new THREE.Vector3(
+		m[0] * world_delta.x + m[4] * world_delta.y + m[8] * world_delta.z,
+		m[1] * world_delta.x + m[5] * world_delta.y + m[9] * world_delta.z,
+		m[2] * world_delta.x + m[6] * world_delta.y + m[10] * world_delta.z,
+	);
+}
+
+/**
+ * 反馈#428：枢轴换位前，记下子树里每个节点当前的「世界位置」（父先子后，见 Group.forEachChild 的先序）。
+ *
+ * 组枢轴换位会带着整棵子树一起动，需要把后代逐个拉回原位；旧路径把一段按「组自身四元数」推出的
+ * 补偿位移原样加给所有后代，嵌套子组自带旋转、或组的旋转并未真正作用于内容（智能对象容器之类）
+ * 时这段补偿就不是后代实际需要的那段位移，内容会整体漂移。改为逐节点量测再按各自父空间反算，
+ * 每一步都用真实世界矩阵换算，不再依赖「旋转一定按自身四元数作用」这个假设。
+ */
+function snapshotSubtreeWorldPositions(node) {
+	let snapshots = [];
+	node.forEachChild(child => {
+		if (!child.mesh) return;
+		refreshNodeWorldMatrix(child);
+		snapshots.push({node: child, world: child.mesh.getWorldPosition(new THREE.Vector3())});
+	});
+	return snapshots;
+}
+
+/** 反馈#428：把快照里的节点逐个按「各自父空间」拉回快照时记录的世界位置（父先子后，父级就位后子级才有正确基准）。 */
+function restoreSubtreeWorldPositions(snapshots) {
+	for (let {node, world} of snapshots) {
+		if (!node.mesh) continue;
+		refreshNodeWorldMatrix(node);
+		let world_delta = new THREE.Vector3().copy(world).sub(node.mesh.getWorldPosition(new THREE.Vector3()));
+		if (world_delta.lengthSq() < 1e-20) continue;
+		let local_delta = getParentSpaceDelta(node, world_delta);
+		if (node instanceof Group) {
+			node.origin.V3_add(local_delta.x, local_delta.y, local_delta.z);
+		} else {
+			if (node.origin && node.getTypeBehavior('movable')) {
+				node.origin.V3_add(local_delta.x, local_delta.y, local_delta.z);
+			}
+			if (node.from) node.from.V3_add(local_delta.x, local_delta.y, local_delta.z);
+			if (node.to) node.to.V3_add(local_delta.x, local_delta.y, local_delta.z);
+		}
+		// 数据已改，先按新数据重排网格，再让下一个节点按刷新后的父级基准量测
+		if (node.preview_controller?.updateTransform) node.preview_controller.updateTransform(node);
+		refreshNodeWorldMatrix(node);
+	}
+}
+
 export const Vertexsnap = {
 	step1: true,
 	vertex_gizmos: new THREE.Object3D(),
@@ -947,41 +1032,36 @@ export const Vertexsnap = {
 				: Vertexsnap.elements;
 			for (let node of pivot_targets) {
 				refreshNodeWorldMatrix(node);
-				// Transform the world-space target into the space in which the node's origin
-				// is expressed, with a single matrix transform instead of piecemeal offsets
-				let vec = new THREE.Vector3().copy(world_pos);
-				if (node.mesh.parent) {
-					node.mesh.parent.updateWorldMatrix(true, false);
-					node.mesh.parent.worldToLocal(vec);
-				} else {
-					vec.sub(Canvas.scene.position);
-				}
-				// 反馈#375：储存的 origin 只有在 mesh 真的挂在「绝对位置」父组 mesh 下时，才需要用父 origin
-				// 换算回绝对坐标。非骨骼架构造型（Java 方块等）里元素 mesh 直接挂在模型根节点下，
-				// origin 本身就是绝对坐标——原来无条件加父 origin 会让枢轴落点整体偏出父 origin 那么多
-				// （父组 origin 越大偏得越狠，于是表现为「有概率错位」）。判据与 transform.js
-				// changeNodeLocalPosition 保持一致。
-				if (Format.bone_rig
-					&& node.parent instanceof OutlinerNode
-					&& node.parent.getTypeBehavior('parent')
-					&& node.parent.getTypeBehavior('use_absolute_position')) {
-					vec.x += node.parent.origin[0];
-					vec.y += node.parent.origin[1];
-					vec.z += node.parent.origin[2];
-				}
-				// 反馈#350：忽略轴要把枢轴点留在原坐标上，只让其余轴落到目标顶点
 				let origin_before = node.origin.slice();
-				let target_origin = clampIgnoredAxes(vec, node, options.ignore_axis);
+				// 反馈#428：目标点统一按父空间换算成该节点 origin 所在坐标（#412 同一套口径）
+				// 反馈#350：忽略轴要把枢轴点留在原坐标上，只让其余轴落到目标顶点
+				let target_origin = clampIgnoredAxes(getNodeSpacePoint(node, world_pos), node, options.ignore_axis);
 				if (node instanceof Group && !groupTransformAppliesToContent(node)) {
 					// 反馈#375：组只是文件夹（非骨骼架构造型）时，组枢轴不影响内容——直接写枢轴即可，
 					// 走 transferOrigin 会按组旋转给内容做补偿，把方块整体推走
 					node.origin.V3_set(target_origin);
 					node.preview_controller.updateTransform(node);
-				} else {
-					node.transferOrigin(target_origin);
-					// 反馈#375：mesh 带缩放时 transferOrigin 的补偿少一截，把差值补回去（内容才会真的一动不动）
-					correctScaledPivotTransfer(node, origin_before);
+					continue;
 				}
+				if (!(node instanceof Group)) {
+					if (typeof node.transferOrigin === 'function') {
+						node.transferOrigin(target_origin);
+						// 反馈#375：mesh 带缩放时 transferOrigin 的补偿少一截，把差值补回去（内容才会真的一动不动）
+						correctScaledPivotTransfer(node, origin_before);
+					} else {
+						node.origin.V3_set(target_origin);
+						node.preview_controller.updateTransform(node);
+					}
+					continue;
+				}
+				// 反馈#428：组的枢轴换位会带着整棵子树一起动，换位后必须把后代逐个拉回原来的世界位置；
+				// 旧路径把一段按组自身四元数推出的补偿位移原样加给所有后代，嵌套子组自带旋转时内容会整体漂移
+				let subtree = snapshotSubtreeWorldPositions(node);
+				node.origin.V3_set(target_origin);
+				node.preview_controller.updateTransform(node);
+				refreshNodeWorldMatrix(node);
+				correctScaledPivotTransfer(node, origin_before);
+				restoreSubtreeWorldPositions(subtree);
 			}
 		} else {
 

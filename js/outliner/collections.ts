@@ -21,7 +21,6 @@ import { loadModelFile } from "../io/io";
 import { OutlinerElement } from "./abstract/outliner_element";
 import { OutlinerNode } from "./abstract/outliner_node";
 import { ScopeColors } from "../multi_file_editing";
-import { settings } from "../interface/settings";
 
 export interface CollectionOptions {
 	children?: string[]
@@ -217,11 +216,12 @@ export class Collection {
 			elements = Outliner.elements.filter(e => !elements.includes(e));
 			groups = Group.all.filter(e => !groups.includes(e));
 		}
-		// 反馈#254：锁定节点（含所在祖先组锁定）不参与批量可见性改写
-		// 反馈#265（二次）：关闭「锁定冻结可见性」后，锁定节点重新参与集合显隐改写
-		if (settings.community_lock_blocks_visibility.value) {
-			groups = groups.filter(node => !node.isEffectivelyLocked());
-			elements = elements.filter(node => !node.isEffectivelyLocked());
+		// 反馈#421：开启「锁定即冻结显隐」（唯一开关 community_locked_keep_visibility）时，
+		// 锁定节点、以及被锁定祖先保护的整棵子树都不参与集合批量显隐改写；关闭时照上游语义全部参与。
+		let lock_freezes_visibility = OutlinerNode.lockedKeepsVisibility();
+		if (lock_freezes_visibility) {
+			groups = groups.filter(node => !node.isEffectivelyLocked() && !node.getLockedVisibilityAncestor());
+			elements = elements.filter(node => !node.isEffectivelyLocked() && !node.getLockedVisibilityAncestor());
 		}
 		let all = groups.concat(elements);
 		if (!all.length) return;
@@ -266,9 +266,12 @@ export class Collection {
 	isolateVisibility(): void {
 		if (!Settings.get('community_collection_solo')) return;
 		let members = this.getIsolatedVisibleNodes();
-		let include_locked = !settings.community_lock_blocks_visibility.value;
-		let groups = Group.all.filter(node => typeof node.visibility == 'boolean' && (include_locked || !node.isEffectivelyLocked()));
-		let elements = Outliner.elements.filter(node => typeof node.visibility == 'boolean' && (include_locked || !node.isEffectivelyLocked()));
+		// 反馈#421：锁定即冻结显隐——锁定节点与被锁定祖先保护的子树不参与独显改写。
+		let lock_freezes_visibility = OutlinerNode.lockedKeepsVisibility();
+		let editable = (node: OutlinerNode) => typeof node.visibility == 'boolean'
+			&& !(lock_freezes_visibility && (node.isEffectivelyLocked() || !!node.getLockedVisibilityAncestor()));
+		let groups = Group.all.filter(editable);
+		let elements = Outliner.elements.filter(editable);
 		if (!groups.length && !elements.length) return;
 		let restore = this.isIsolated();
 		Undo.initEdit({groups, elements, element_fields: ['visibility'], group_fields: ['visibility']});

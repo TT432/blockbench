@@ -1160,13 +1160,48 @@ export function moveSelectionInWorldAxis(difference, world_axis) {
 	});
 }
 /**
+ * 反馈#429：居中的基准改用选区真实的「世界包围盒中心」。
+ * getSelectionCenter() 取的是逐元素世界中心的 min/max 中点（gizmo 与别处一直用它），
+ * 组带旋转时这些元素中心覆盖不到真实包围范围，用它居中会偏出半个包围盒；
+ * 这里改取 Canvas.getSelectionBounds() 的包围盒中心，换算口径与 getSelectionCenter 一致
+ * （场景坐标 → 数据空间）。选区没有几何（空组）时退回 getSelectionCenter 的既有结果。
+ */
+function getSelectionBoundsCenter() {
+	let box = Canvas.getSelectionBounds();
+	if (box && !box.isEmpty()) {
+		return scenePointToDataSpace(box.getCenter(new THREE.Vector3())).toArray();
+	}
+	return getSelectionCenter();
+}
+/**
+ * 反馈#429：把节点连同整棵子树按同一段世界位移刚性平移。
+ *
+ * 组的 origin 与后代的 origin/from/to 存在同一个父空间坐标系里，同加一段位移后组内相对位置不变，
+ * 内容与枢轴走同样的世界位移；只挪组 origin 的话，组的旋转会把内容额外转一段——
+ * 子组自带旋转时正是用户看到的「居中后整体错位」。
+ */
+function translateNodeSubtreeByWorldDelta(node, world_delta) {
+	let local_delta = getWorldDeltaInParentSpace(node, world_delta);
+	if (local_delta.lengthSq() < 1e-20) return;
+	let shift = (child) => {
+		if (child.origin) child.origin.V3_add(local_delta.x, local_delta.y, local_delta.z);
+		if (child.from) child.from.V3_add(local_delta.x, local_delta.y, local_delta.z);
+		if (child.to) child.to.V3_add(local_delta.x, local_delta.y, local_delta.z);
+		if (child instanceof Cube && Format.cube_size_limiter && !settings.deactivate_size_limit.value) {
+			Format.cube_size_limiter.move(child);
+		}
+	};
+	shift(node);
+	node.forEachChild(child => shift(child));
+}
+/**
  * 反馈#339/#378：轴面被单轴旋转后，元素在该轴上的「居中位置」按轴面法线定义——
  * 沿轴面法线把选区中心推到轴面上。轴面对齐（未旋转）时退化为原来的单分量位移。
  */
 export function centerElements(axis, update) {
 	// 反馈#378（复报）：只选中组时也要能居中——早期版本在这里直接返回，点「居中」没有任何反应
 	if (!Outliner.selected.length && !Group.multi_selected.length) return;
-	let center = getSelectionCenter();
+	let center = getSelectionBoundsCenter();
 	let world_delta = new THREE.Vector3();
 	if (FlipPlane.isAligned(axis)) {
 		// 反馈#337：居中目标是「当前的翻转轴面（对称轴）」，不是画布中心。
@@ -1182,7 +1217,17 @@ export function centerElements(axis, update) {
 		world_delta.copy(normal).multiplyScalar(-normal.dot(point.sub(pivot)));
 	}
 
+	// 反馈#429：选中组时（骨骼格式下 select_children 会把组内元素/子组一并选进选区）
+	// 只处理「最外层」——组会带整棵子树刚性平移，其后代不能再各自移动一次，否则同一段位移作用两遍；
+	// 而且带旋转的组只挪 origin 会额外转动内容，必须与子树一起平移（见 translateNodeSubtreeByWorldDelta）。
+	const selected_groups = Group.all.filter(group => group.selected);
+	const subtree_groups = Format.bone_rig ? selected_groups.filter(group =>
+		!group.getAllAncestors().some(ancestor => ancestor instanceof Group && ancestor.selected)
+	) : [];
+	const coveredBySubtreeGroup = obj => subtree_groups.some(group => obj.getAllAncestors().includes(group));
+
 	Outliner.selected.forEach(function(obj) {
+		if (coveredBySubtreeGroup(obj)) return;
 		let local_delta = getWorldDeltaInParentSpace(obj, world_delta);
 		if (obj.getTypeBehavior('movable')) obj.origin.V3_add(local_delta.x, local_delta.y, local_delta.z);
 		if (obj.from) obj.from.V3_add(local_delta.x, local_delta.y, local_delta.z);
@@ -1194,6 +1239,11 @@ export function centerElements(axis, update) {
 	Group.all.forEach(group => {
 		if (!group.selected) return;
 		if (!Format.bone_rig && Outliner.selected.length) return;
+		if (Format.bone_rig) {
+			if (!subtree_groups.includes(group)) return;
+			translateNodeSubtreeByWorldDelta(group, world_delta);
+			return;
+		}
 		let local_delta = getWorldDeltaInParentSpace(group, world_delta);
 		group.origin.V3_add(local_delta.x, local_delta.y, local_delta.z);
 	})
@@ -2331,6 +2381,17 @@ BARS.defineActions(function() {
 	})
 
 
+	/**
+	 * 反馈#417：尺寸锁的 Alt 判定与上游 edit_transform.js 的 resize_tool 同一口径——
+	 * 拖拽期间实时读取（当前事件 altKey 优先，键盘状态兜底），
+	 * Alt 被 swap_tools 占用时不算（与上游 `BarItems.swap_tools.keybind.key != 18` 一致）。
+	 */
+	function isSizeResizeAltHeld() {
+		if (BarItems.swap_tools?.keybind?.key == 18) return false;
+		let current_event = window.event;
+		let pressed = current_event ? current_event.altKey : Pressing.alt;
+		return !!(pressed || Pressing.overrides.alt);
+	}
 	function resizeOnAxis(modify, axis) {
 		const smart_group = getSmartInstanceTransformGroup();
 		if (smart_group) {
@@ -2341,10 +2402,12 @@ BARS.defineActions(function() {
 		// 反馈#345：尺寸滑块的可选基准——开启后围绕枢轴点缩放（枢轴点在缩放中保持不动）
 		const scale_around_pivot = BarItems.size_slider_pivot_scale.value;
 		// 反馈#383：尺寸滑块也支持「自身轴锁定」（与位置/旋转的锁定同一参考：第一个选中的组/元素）。
-		// 锁定后每根滑条沿参考对象的自身轴缩放；每根方块只改自己的厚度，厚度以自身中心为基准变化，
-		// 方块之间不移动（提交人确认的方案②）。
+		// 锁定后每根滑条沿参考对象的自身轴缩放。反馈#417：缩放方式跟上游一致——默认只推一侧边
+		// （另一侧不动），按住 Alt 才以方块自身中心为基准对称双边缩放。
 		const lock_reference = BarItems.size_slider_local_axis_lock?.value ? getLocalAxisLockReference() : null;
 		const lock_world_axis = lock_reference?.mesh ? getLocalAxisInWorld(lock_reference, axis) : null;
+		// 反馈#417：Alt 每次 change 重新读取，拖拽过程中按下/松开立即生效（不缓存按下瞬间的状态）
+		const lock_alt_bidirectional = isSizeResizeAltHeld();
 		/** 把参考轴换算到该对象自己的局部轴，取最接近的一根（反馈#383：与 gizmo 层共用 getClosestLocalAxis） */
 		function localAxisFor(obj) {
 			if (!lock_world_axis) return axis;
@@ -2357,8 +2420,9 @@ BARS.defineActions(function() {
 				let bidirectional = obj instanceof Mesh;
 				let center = (obj.from && obj.to) && Math.lerp(obj.from[target_axis], obj.to[target_axis], 0.5);
 				let pivot = (scale_around_pivot && obj.origin) ? obj.origin : null;
-				if (!pivot && lock_world_axis && obj.from && obj.to) {
-					// 锁定轴：厚度围绕自身中心变化，方块位置保持不动
+				if (!pivot && lock_world_axis && lock_alt_bidirectional && obj.from && obj.to) {
+					// 反馈#417：只有按住 Alt 才以自身中心为枢轴（对称双边缩放）；未按 Alt 时不设枢轴，
+					// 沿用上游 resize 的单边手感——只推 to 那一侧，from 一侧不动
 					pivot = [0, 1, 2].map(k => Math.lerp(obj.from[k], obj.to[k], 0.5));
 				}
 				let old_from = obj.from && obj.from[target_axis];
