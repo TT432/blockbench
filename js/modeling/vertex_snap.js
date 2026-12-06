@@ -129,6 +129,18 @@ function refreshNodeWorldMatrix(node) {
 }
 
 /**
+ * 反馈#431：量测世界位置前按当前 TRS 重组局部矩阵。
+ * 合批方块（Cube）的 mesh 关闭了 matrixAutoUpdate，只 refreshNodeWorldMatrix 是拿旧局部矩阵算世界坐标；
+ * 换枢轴时只对组调了 updateTransform，子元素的局部矩阵还是旧的，量到的「当前位置」恒等于快照位置，
+ * world_delta 算成 0 直接跳过补偿，内容就整体跟着枢轴漂 |Δ枢轴|。
+ */
+function syncNodeTransformToWorldMatrix(node) {
+	if (!node?.mesh) return;
+	if (node.preview_controller?.updateTransform) node.preview_controller.updateTransform(node);
+	refreshNodeWorldMatrix(node);
+}
+
+/**
  * 反馈#375：transferOrigin 的「枢轴变形补偿」只按自身旋转推导，忽略了 mesh.scale，
  * 缩放不为 1 时补偿量缺一截，捕捉枢轴点会把内容整体推走（Java 格式「重缩放旋转」rescale 的
  * 方块、以及带 scale 的网格元素都会踩到）。
@@ -238,7 +250,7 @@ function snapshotSubtreeWorldPositions(node) {
 	let snapshots = [];
 	node.forEachChild(child => {
 		if (!child.mesh) return;
-		refreshNodeWorldMatrix(child);
+		syncNodeTransformToWorldMatrix(child);
 		snapshots.push({node: child, world: child.mesh.getWorldPosition(new THREE.Vector3())});
 	});
 	return snapshots;
@@ -248,7 +260,7 @@ function snapshotSubtreeWorldPositions(node) {
 function restoreSubtreeWorldPositions(snapshots) {
 	for (let {node, world} of snapshots) {
 		if (!node.mesh) continue;
-		refreshNodeWorldMatrix(node);
+		syncNodeTransformToWorldMatrix(node);
 		let world_delta = new THREE.Vector3().copy(world).sub(node.mesh.getWorldPosition(new THREE.Vector3()));
 		if (world_delta.lengthSq() < 1e-20) continue;
 		let local_delta = getParentSpaceDelta(node, world_delta);
@@ -1026,16 +1038,25 @@ export const Vertexsnap = {
 		if (Vertexsnap.move_pivot) {
 			refreshNodeWorldMatrix(data.element);
 			let world_pos = Vertexsnap.getGlobalVertexPos(data.element, data.vertex);
+			// 反馈#431：改成「按两击之间的世界位移整体平移」。旧路径把每个目标节点的枢轴都换算到
+			// 同一个目标点，多选时目标之间的相对位置被抹平（原本相距甚远的两组内容被拖到一处）。
+			// 单目标时与旧路径等价：移枢轴场景第一击记录的就是枢轴本身，
+			// origin_before + (target − pivot_world) 恰好等于把该枢轴放到目标点。
+			let world_delta = new THREE.Vector3().copy(world_pos).sub(Vertexsnap.vertex_pos);
 			// 反馈#375：父子组同时选中时只处理最外层目标（后代理应保持自己的枢轴随内容走）
 			let pivot_targets = Vertexsnap.groups.length
 				? getOutermostNodes(Vertexsnap.groups)
 				: Vertexsnap.elements;
 			for (let node of pivot_targets) {
-				refreshNodeWorldMatrix(node);
+				syncNodeTransformToWorldMatrix(node);
 				let origin_before = node.origin.slice();
-				// 反馈#428：目标点统一按父空间换算成该节点 origin 所在坐标（#412 同一套口径）
-				// 反馈#350：忽略轴要把枢轴点留在原坐标上，只让其余轴落到目标顶点
-				let target_origin = clampIgnoredAxes(getNodeSpacePoint(node, world_pos), node, options.ignore_axis);
+				// 反馈#428：位移统一按父空间换算成该节点 origin 所在坐标系（#412 同一套口径）
+				// 反馈#350：忽略轴要把枢轴点留在原坐标上，只让其余轴跟着走
+				let target_origin = clampIgnoredAxes(
+					new THREE.Vector3(origin_before[0], origin_before[1], origin_before[2])
+						.add(getParentSpaceDelta(node, world_delta)),
+					node, options.ignore_axis
+				);
 				if (node instanceof Group && !groupTransformAppliesToContent(node)) {
 					// 反馈#375：组只是文件夹（非骨骼架构造型）时，组枢轴不影响内容——直接写枢轴即可，
 					// 走 transferOrigin 会按组旋转给内容做补偿，把方块整体推走

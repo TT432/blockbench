@@ -10,6 +10,14 @@ interface ChangelogEntry {
 
 const COMMUNITY_CHANGELOG: ChangelogEntry[] = [
 	{
+		version: '5.4.27',
+		date: '2026-12-04',
+		changes: [
+			'修复#431：顶点捕捉移动组枢轴点不再带动内容错位；多选多个组时按同一位移平移枢轴，不再坍缩到同一点',
+			'修复#426：缩放「自身中心对称并衔接」改为恢复缩放前的交界关系，旋转方块不再被推开，整体中心保持不变',
+		],
+	},
+	{
 		version: '5.4.26',
 		date: '2026-12-03',
 		changes: [
