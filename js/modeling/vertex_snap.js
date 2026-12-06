@@ -195,34 +195,6 @@ function clampIgnoredAxes(vec, node, ignore_axis) {
 }
 
 /**
- * 反馈#428：世界点 → 节点 origin / from-to 所在的父空间坐标（与 #412 的 move 路径同一套口径）。
- *
- * 节点的 origin 与 from/to 都存在「父空间」里：骨骼架构造型里父级用绝对位置时存的是模型绝对坐标，
- * 其余情况存父级局部坐标。先用父级 mesh 的世界矩阵求逆换算一次，再按父级是否绝对位置补回父 origin，
- * 不再像原来那样「父空间 worldToLocal」与「按格式猜绝对/相对」两套基准混着算。
- */
-function getNodeSpacePoint(node, world_point) {
-	let vec = new THREE.Vector3().copy(world_point);
-	if (node.mesh?.parent) {
-		node.mesh.parent.updateWorldMatrix(true, false);
-		vec = node.mesh.parent.worldToLocal(vec);
-	} else {
-		vec.sub(Canvas.scene.position);
-	}
-	// 判据与 transform.js 的 changeNodeLocalPosition / getSharedCenterAlongAxis 一致：
-	// 只有骨骼架构造型的父级真的把网格挂到自己下并按绝对位置存储时，才需要加回父 origin
-	if (Format.bone_rig
-		&& node.parent instanceof OutlinerNode
-		&& node.parent.getTypeBehavior('parent')
-		&& node.parent.getTypeBehavior('use_absolute_position')) {
-		vec.x += node.parent.origin[0];
-		vec.y += node.parent.origin[1];
-		vec.z += node.parent.origin[2];
-	}
-	return vec;
-}
-
-/**
  * 反馈#428：把一段世界位移换算成节点储存坐标里的一段位移（父级世界矩阵求逆，只取线性部）。
  * 方向量 w = 0，所以不叠加父级平移——与 getWorldDeltaInParentSpace 同一口径。
  */
