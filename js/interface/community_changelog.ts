@@ -10,6 +10,13 @@ interface ChangelogEntry {
 
 const COMMUNITY_CHANGELOG: ChangelogEntry[] = [
 	{
+		version: '5.4.29',
+		date: '2026-12-05',
+		changes: [
+			'缩放：开启社区设置后，「缩放模型」默认使用「自身中心对称并衔接」，缩放后相邻方块交界处自动贴合；手动切换到元素枢轴/选择中心后按所选方式缩放',
+		],
+	},
+	{
 		version: '5.4.28',
 		date: '2026-12-05',
 		changes: [
