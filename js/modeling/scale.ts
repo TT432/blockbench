@@ -43,8 +43,8 @@ export namespace ModelScaler {
 		selection: 'dialog.scale.selection_center',
 		own_stitch: 'dialog.scale.pivot_own_stitch',
 	};
-	/** 当前选中的缩放方式，只有 own_stitch 会改变计算结果 */
-	let scale_pivot_mode: ScalePivotMode = 'pivot';
+	/** 用户显式选过的缩放方式；null 表示本次会话还没点过按钮，由设置项决定默认值 */
+	let scale_pivot_mode: ScalePivotMode | null = null;
 	/** 上次构建表单时设置项的取值，用于设置切换后重建按钮列表 */
 	let scale_own_stitch_built: boolean | null = null;
 	type BeforeData = {
@@ -66,8 +66,9 @@ export namespace ModelScaler {
 		if (isOwnStitchEnabled()) options.push('own_stitch');
 		return options;
 	}
-	/** 设置关掉后即使残留在第三种方式上，也回退到原版「元素枢轴」行为 */
+	/** 用户没点过按钮时按设置项取默认值；设置关掉后即使残留在第三种方式上，也回退到原版「元素枢轴」行为 */
 	function getActiveScalePivot(): ScalePivotMode {
+		if (scale_pivot_mode === null) return isOwnStitchEnabled() ? 'own_stitch' : 'pivot';
 		if (scale_pivot_mode === 'own_stitch' && !isOwnStitchEnabled()) return 'pivot';
 		return scale_pivot_mode;
 	}
