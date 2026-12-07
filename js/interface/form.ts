@@ -107,9 +107,15 @@ export interface FormElementOptions {
 	 */
 	options?: Record<string, string | { name: string }> | (() => Record<string, string | { name: string }>)
 	/**
-	 * List of buttons for the button type
+	 * List of buttons for the button type.
+	 * With `selectable`, the button type keeps a selection state: `value` is the index of the initially selected button
 	 */
 	buttons?: string[]
+	/**
+	 * On 'buttons' type, enable the selection state. Requires `value` as the initially selected button index.
+	 * Disabled by default, so plain action buttons keep their old behavior
+	 */
+	selectable?: boolean
 
 	/**
 	 * Function to get the interval value for a num_slider based on the input event
@@ -901,6 +907,12 @@ FormElement.types.radio = class FormElementRadio extends FormElement {
 	}
 };
 FormElement.types.buttons = class FormElementButtons extends FormElement {
+	/** 仅在 selectable 模式下使用的选中下标。null 表示未设置过，此时回落到 options.value */
+	form_value: number | null = null;
+	/** 选中态能力需显式开启，未开启时按钮保持纯动作按钮的旧行为 */
+	get button_selectable(): boolean {
+		return this.options.selectable === true;
+	}
 	get uses_wide_inputs(): boolean {
 		return true;
 	}
@@ -914,10 +926,33 @@ FormElement.types.buttons = class FormElementButtons extends FormElement {
 			button.innerText = tl(button_text);
 			button.addEventListener('click', (e: PointerEvent) => {
 				this.options.click(index, e);
+				if (this.button_selectable) this.setValue(index);
 			})
 			list.append(button);
 		})
 		bar.append(list);
+		if (this.button_selectable) this.updateSelectedButton();
+	}
+	/** 按当前值同步按钮的 selected class；build 之前调用是空操作 */
+	updateSelectedButton() {
+		if (!this.bar) return;
+		let index = this.getValue();
+		Array.from(this.bar.querySelectorAll('.dialog_form_buttons > button')).forEach((button, i) => {
+			button.classList.toggle('selected', index === i);
+		})
+	}
+	getValue(): any {
+		if (!this.button_selectable) return this.getDefault();
+		return this.form_value ?? this.options.value ?? null;
+	}
+	setValue(value: any) {
+		if (!this.button_selectable) return;
+		this.form_value = (typeof value == 'number') ? value : null;
+		this.updateSelectedButton();
+	}
+	getDefault(): any {
+		if (!this.button_selectable) return null;
+		return this.options.value ?? null;
 	}
 };
 FormElement.types.num_slider = class FormElementNumSlider extends FormElement {

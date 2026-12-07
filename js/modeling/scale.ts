@@ -5,15 +5,38 @@ import {getSmartInstanceTransformGroup, scaleSmartInstance} from './transform';
 
 export namespace ModelScaler {
 	let overflow: (null | OutlinerElement[]) = null;
-	/** 反馈#426：接触判定容差，坐标相等（接触面重合）或原数据相接都算相邻 */
-	const scale_stitch_epsilon = 1e-4;
+	/** 反馈#426：接触判定容差，世界 SAT 投影「相贴（0）或略穿插（正重叠）」都算相邻 */
+	const stitch_contact_epsilon = 1e-3;
+	/** 反馈#426：穿插深度上限（相对两块中最薄自身轴尺寸），重合/内嵌的块不算邻居 */
+	const stitch_contact_depth_ratio = 0.5;
+	/** 反馈#426：Gauss-Seidel 求解轮数 */
+	const stitch_solve_iterations = 24;
+	/** 反馈#426：小于该量的世界位移不写回，避免浮点抖动 */
+	const stitch_write_epsilon = 1e-7;
+	/** 反馈#426：目标数上限，超过就只做自身中心缩放，避免拖崩帧率 */
+	const stitch_target_limit = 128;
 	type ScalePivotMode = 'pivot' | 'selection' | 'own_stitch';
-	/** 反馈#426：world_before / world_target 是缩放前、衔接后要落到的世界区间（每轴 [low, high]） */
+	/** 反馈#426：一个目标在某一姿态下的世界盒（8 角、世界中心、3 个归一化世界轴） */
+	type StitchBox = {
+		element: any
+		low: number[]
+		high: number[]
+		center: any
+		corners: any[]
+		axes: any[]
+	};
 	type StitchTarget = {
 		element: any
 		before: BeforeData
-		world_before?: [number, number][]
-		world_target?: [number, number][]
+		before_box?: StitchBox
+		after_box?: StitchBox
+	};
+	/** 反馈#426：接触图上的一条边，dir 为 A→B 的世界单位轴，g0 为缩放前的世界分离量 */
+	type StitchContact = {
+		a: number
+		b: number
+		dir: any
+		g0: number
 	};
 	const scale_pivot_labels: Record<ScalePivotMode, string> = {
 		pivot: 'dialog.scale.element_pivot',
@@ -57,12 +80,14 @@ export namespace ModelScaler {
 		form: {
 			axis: {label: 'dialog.scale.axis', type: 'inline_multi_select', options: {x: 'X', y: 'Y', z: 'Z'}, value: {x: true, y: true, z: true}},
 			origin: {label: 'data.origin', type: 'vector', dimensions: 3, value: [0, 0, 0]},
-			pivot_options: {label: ' ', type: 'buttons', get buttons() {
+			pivot_options: {label: ' ', type: 'buttons', selectable: true, get buttons() {
 				// getter：每次构建表单时按设置项当前值决定第三项是否存在
 				scale_own_stitch_built = isOwnStitchEnabled();
 				return getScalePivotOptions().map(mode => scale_pivot_labels[mode]);
 			}, click: (index) => {
-				setPivot(getScalePivotOptions()[index] ?? 'pivot');
+				const mode = getScalePivotOptions()[index] ?? 'pivot';
+				// 反馈#426：只有 setPivot 不触发 form change 时才需要显式重算，避免同一次点击跑两遍
+				if (!setPivot(mode)) updateScale();
 			}},
 			scale: {type: 'range', min: 0, max: 4, step: 0.01, value: 1, full_width: true, editable_range_label: true},
 			overflow_info: {
@@ -117,26 +142,17 @@ export namespace ModelScaler {
 		let scale_groups: Group[] = getScaleGroups();
 		const smart_group = getSmartInstanceTransformGroup();
 
-		Undo.initEdit({elements: smart_group ? [] : Outliner.selected, outliner: smart_group ? false : Format.bone_rig, groups: scale_groups});
+		// 反馈#426：own_stitch 的对象是「组内全部方块本身」，这些后代也要一起进 undo 与快照
+		// （打开对话框后再点第三项是常规路径，所以这里不分模式一律解析）
+		const undo_elements = Outliner.selected.slice();
+		resolveOwnTargets(Outliner.selected).forEach(obj => {
+			if (!undo_elements.includes(obj)) undo_elements.push(obj);
+		});
 
-		Outliner.selected.forEach((obj) => {
-			const before: BeforeData = {
-				from: ('from' in obj && obj.from instanceof Array) ? obj.from.slice() : undefined,
-				to: ('to' in obj && obj.to instanceof Array) ? obj.to.slice() : undefined,
-				origin: ('origin' in obj && obj.origin instanceof Array) ? obj.origin.slice() : undefined,
-				vertices: undefined as undefined | Record<string, any>,
-			};
-			if (obj instanceof ArmatureBone) {
-				before.width = obj.width;
-				before.length = obj.length;
-			}
-			if (obj instanceof Mesh) {
-				before.vertices = {};
-				for (let key in obj.vertices) {
-					before.vertices[key] = obj.vertices[key].slice();
-				}
-			}
-			obj.temp_data.before = before;
+		Undo.initEdit({elements: smart_group ? [] : undo_elements, outliner: smart_group ? false : Format.bone_rig, groups: scale_groups});
+
+		undo_elements.forEach((obj) => {
+			obj.temp_data.before = createStitchBefore(obj);
 		})
 		scale_groups.forEach((g: Group) => {
 			g.temp_data.old_origin = g.origin.slice();
@@ -154,9 +170,16 @@ export namespace ModelScaler {
 		let origin = smart_group ? smart_group.origin.map((value, i) => value + smart_group.smart_object_position[i]) : Group.first_selected ? Group.first_selected.origin : [v, 0, v];
 		dialog.setFormValues({
 			origin,
-			scale: 1
-		});
+			scale: 1,
+			// 反馈#426：选中态与当前缩放方式一致（buttons 的 setValue 不触发 change）
+			pivot_options: getScalePivotOptions().indexOf(getActiveScalePivot()),
+		}, false);
 
+		// 反馈#426：上面关掉了自动更新，条件行（box_uv_warning 等）显隐要按新值刷一次；
+		// cause:'setup' 不派发 change，所以不会引起额外重算
+		dialog.form?.updateValues({cause: 'setup'});
+
+		// 反馈#426：这里只算一次
 		updateScale(false, 1);
 	}
 
@@ -183,46 +206,98 @@ export namespace ModelScaler {
 		obj.from[i] = flipped ? new_low + thickness : new_low;
 		obj.to[i] = flipped ? new_low : new_low + thickness;
 	}
-	/** 参与衔接的元素：带 from/to 且有缩放前快照的对象 */
-	function getStitchTargets(elements: OutlinerElement[]): StitchTarget[] {
+	/** 反馈#426：网格按自身顶点包围盒中心对称缩放（与 SAT/分量回位用的盒中心同口径），绕局部 0 放大会整体跑偏 */
+	function scaleOwnCenterMeshOnAxis(obj: any, before: BeforeData, i: number, size: number) {
+		const vertices = before.vertices;
+		if (!vertices) return;
+		let low = Infinity, high = -Infinity;
+		for (let key in vertices) {
+			const vertex = vertices[key];
+			if (!(vertex instanceof Array)) continue;
+			low = Math.min(low, vertex[i]);
+			high = Math.max(high, vertex[i]);
+		}
+		if (low === Infinity) return;
+		const center = (low + high) / 2;
+		for (let key in obj.vertices) {
+			const vertex = obj.vertices[key];
+			if (!(vertex instanceof Array) || !(vertices[key] instanceof Array)) continue;
+			vertex[i] = center + size * (vertices[key][i] - center);
+		}
+	}
+	/**
+	 * 反馈#426：自身中心缩放/衔接的目标集合。选中项自身是 Cube（from/to）或 Mesh（vertices）就用它自己；
+	 * 是 Group/容器则递归收集全部后代里的 Cube 与 Mesh。去重，顺序与 Outliner.selected 一致。
+	 */
+	function resolveOwnTargets(selection: any[]): any[] {
+		const result: any[] = [];
+		const seen = new Set<any>();
+		const visit = (obj: any) => {
+			if (!obj || seen.has(obj)) return;
+			const is_cube = obj.from instanceof Array && obj.to instanceof Array;
+			const is_mesh = obj instanceof Mesh && obj.vertices;
+			if (is_cube || is_mesh) {
+				seen.add(obj);
+				result.push(obj);
+				return;
+			}
+			if (obj.children instanceof Array) obj.children.forEach(visit);
+		};
+		selection.forEach(visit);
+		return result;
+	}
+	/** 反馈#426：缩放前的数据快照，结构同写进 temp_data.before 的版本 */
+	function createStitchBefore(obj: any): BeforeData {
+		const before: BeforeData = {
+			from: ('from' in obj && obj.from instanceof Array) ? obj.from.slice() : undefined,
+			to: ('to' in obj && obj.to instanceof Array) ? obj.to.slice() : undefined,
+			origin: ('origin' in obj && obj.origin instanceof Array) ? obj.origin.slice() : undefined,
+			vertices: undefined as undefined | Record<string, any>,
+		};
+		if (obj instanceof ArmatureBone) {
+			before.width = obj.width;
+			before.length = obj.length;
+		}
+		if (obj instanceof Mesh) {
+			before.vertices = {};
+			for (let key in obj.vertices) {
+				before.vertices[key] = obj.vertices[key].slice();
+			}
+		}
+		return before;
+	}
+	/** 反馈#426：把目标恢复成缩放前的数据——对话框每次改值都会重新进来，当前数据是上一次的结果 */
+	function restoreStitchBefore(obj: any) {
+		const before = obj?.temp_data?.before as BeforeData | undefined;
+		if (!before) return;
+		['from', 'to', 'origin'].forEach(key => {
+			if (!(obj[key] instanceof Array) || !(before[key] instanceof Array)) return;
+			obj[key][0] = before[key][0];
+			obj[key][1] = before[key][1];
+			obj[key][2] = before[key][2];
+		});
+		if (obj instanceof Mesh && before.vertices) {
+			for (let key in obj.vertices) {
+				if (!(before.vertices[key] instanceof Array)) continue;
+				obj.vertices[key][0] = before.vertices[key][0];
+				obj.vertices[key][1] = before.vertices[key][1];
+				obj.vertices[key][2] = before.vertices[key][2];
+			}
+		}
+	}
+	/** 参与衔接的元素：Cube（from/to）与 Mesh（vertices），优先取缩放前快照 */
+	function getStitchTargets(elements: any[]): StitchTarget[] {
 		const targets: StitchTarget[] = [];
 		elements.forEach(obj => {
-			if (!('from' in obj) || !('to' in obj)) return;
-			if (!(obj.from instanceof Array) || !(obj.to instanceof Array)) return;
-			const before = (obj.temp_data.before ?? obj) as BeforeData;
-			if (!before.from || !before.to) return;
-			targets.push({element: obj as any, before});
+			if (!obj) return;
+			const is_cube = obj.from instanceof Array && obj.to instanceof Array;
+			const is_mesh = obj instanceof Mesh && obj.vertices;
+			if (!is_cube && !is_mesh) return;
+			const before = (obj.temp_data?.before ?? obj) as BeforeData;
+			if (is_cube && (!before.from || !before.to)) return;
+			targets.push({element: obj, before});
 		});
 		return targets;
-	}
-	/** 元素在某轴上的区间；use_before 时取缩放前的原数据 */
-	function getStitchInterval(target: StitchTarget, i: number, use_before: boolean): [number, number] {
-		const from = use_before ? target.before.from[i] : target.element.from[i];
-		const to = use_before ? target.before.to[i] : target.element.to[i];
-		return [Math.min(from, to), Math.max(from, to)];
-	}
-	/** 原数据上是否沿该轴相贴（接触面重合），且另两轴的投影有重叠区；只按 from/to 判定，不含 inflate */
-	function areStitchNeighbors(a: StitchTarget, b: StitchTarget, i: number): boolean {
-		// 不同父组的数据不在同一坐标系，不跨组拼接
-		if (a.element.parent !== b.element.parent) return false;
-		const [a_low, a_high] = getStitchInterval(a, i, true);
-		const [b_low, b_high] = getStitchInterval(b, i, true);
-		const touching = Math.abs(a_high - b_low) <= scale_stitch_epsilon || Math.abs(b_high - a_low) <= scale_stitch_epsilon;
-		if (!touching) return false;
-		for (let j = 0; j < 3; j++) {
-			if (j === i) continue;
-			const [a1, a2] = getStitchInterval(a, j, true);
-			const [b1, b2] = getStitchInterval(b, j, true);
-			if (Math.min(a2, b2) - Math.max(a1, b1) <= scale_stitch_epsilon) return false;
-		}
-		return true;
-	}
-	function findStitchRoot(parents: number[], index: number): number {
-		while (parents[index] !== index) {
-			parents[index] = parents[parents[index]];
-			index = parents[index];
-		}
-		return index;
 	}
 	/** 反馈#426：一段世界位移 → 元素存储空间里的位移（父级世界矩阵求逆，只取线性部，与 vertex_snap.js 同名工具同口径） */
 	function getParentSpaceDelta(node: any, world_delta: any): any {
@@ -236,10 +311,6 @@ export namespace ModelScaler {
 			m[2] * world_delta.x + m[6] * world_delta.y + m[10] * world_delta.z,
 		);
 	}
-	/** 反馈#426：把世界某轴上的一段位移做成方向向量 */
-	function worldAxisVector(i: number, value: number): any {
-		return new THREE.Vector3(i === 0 ? value : 0, i === 1 ? value : 0, i === 2 ? value : 0);
-	}
 	/** 反馈#426：量测世界坐标前按当前数据重排预览矩阵（方块 mesh 关闭了 matrixAutoUpdate，见 cube.js setup） */
 	function refreshStitchWorldMatrix(element: any) {
 		const mesh = element?.mesh;
@@ -248,16 +319,21 @@ export namespace ModelScaler {
 		if (element.preview_controller?.updateTransform) element.preview_controller.updateTransform(element);
 		mesh.updateMatrixWorld(true);
 	}
-	/** 反馈#426：元素局部包围盒（mesh 局部空间）——方块用 from/to 并计入 inflate，网格用顶点包围盒 */
+	/**
+	 * 反馈#426：元素在 mesh 局部空间的盒——方块用 from/to 减 origin，并计入 inflate 与 stretch
+	 * （口径同 cube.js adjustFromAndToForInflateAndStretch：(半尺寸 + inflate) × |stretch|）；网格用顶点包围盒。
+	 */
 	function getStitchLocalBox(element: any): {low: number[], high: number[]} | null {
-		const origin: number[] = element.origin instanceof Array ? element.origin : [0, 0, 0];
-		// 方块的几何是「from/to 减去 origin」，inflate 再把每个面向外撑开一段
 		if (element.from instanceof Array && element.to instanceof Array) {
+			const origin: number[] = element.origin instanceof Array ? element.origin : [0, 0, 0];
+			const stretch: number[] = element.stretch instanceof Array ? element.stretch : [1, 1, 1];
 			const inflate = element instanceof Cube ? (element.inflate || 0) : 0;
-			const low = [], high = [];
+			const low: number[] = [], high: number[] = [];
 			for (let i = 0; i < 3; i++) {
-				low.push(Math.min(element.from[i], element.to[i]) - origin[i] - inflate);
-				high.push(Math.max(element.from[i], element.to[i]) - origin[i] + inflate);
+				const center = (element.from[i] + element.to[i]) / 2 - origin[i];
+				const half = (Math.abs(element.to[i] - element.from[i]) / 2 + inflate) * Math.abs(stretch[i] ?? 1);
+				low.push(center - half);
+				high.push(center + half);
 			}
 			return {low, high};
 		}
@@ -276,34 +352,132 @@ export namespace ModelScaler {
 		}
 		return null;
 	}
-	/** 反馈#426：元素在该世界轴上的真实区间——局部包围盒 8 个角经 mesh.matrixWorld 变换后的 [min, max] */
-	function getStitchWorldInterval(element: any, i: number): [number, number] {
-		const box = getStitchLocalBox(element);
-		if (!box || !element.mesh) {
-			// 预览网格还没建立时退回存储区间，衔接逻辑照常走完、不抛错
-			if (element.from instanceof Array && element.to instanceof Array) {
-				return [Math.min(element.from[i], element.to[i]), Math.max(element.from[i], element.to[i])];
-			}
-			return [0, 0];
-		}
+	/** 反馈#426：世界盒——局部盒 8 角经 mesh.matrixWorld 变换，另记世界中心与 mesh 的 3 个归一化世界轴 */
+	function buildStitchBox(element: any): StitchBox | null {
+		const mesh = element?.mesh;
+		if (!mesh) return null;
+		const local = getStitchLocalBox(element);
+		if (!local) return null;
 		refreshStitchWorldMatrix(element);
-		const vector = new THREE.Vector3();
-		let min = Infinity, max = -Infinity;
+		const matrix_world = mesh.matrixWorld;
+		const corners: any[] = [];
 		for (let corner = 0; corner < 8; corner++) {
-			vector.set(
-				corner & 1 ? box.high[0] : box.low[0],
-				corner & 2 ? box.high[1] : box.low[1],
-				corner & 4 ? box.high[2] : box.low[2],
-			).applyMatrix4(element.mesh.matrixWorld);
-			const value = vector.getComponent(i);
+			corners.push(new THREE.Vector3(
+				corner & 1 ? local.high[0] : local.low[0],
+				corner & 2 ? local.high[1] : local.low[1],
+				corner & 4 ? local.high[2] : local.low[2],
+			).applyMatrix4(matrix_world));
+		}
+		const center = new THREE.Vector3(
+			(local.low[0] + local.high[0]) / 2,
+			(local.low[1] + local.high[1]) / 2,
+			(local.low[2] + local.high[2]) / 2,
+		).applyMatrix4(matrix_world);
+		const elements = matrix_world.elements;
+		const axes: any[] = [];
+		for (let i = 0; i < 3; i++) {
+			const axis = new THREE.Vector3(elements[i * 4], elements[i * 4 + 1], elements[i * 4 + 2]);
+			if (axis.lengthSq() > 1e-12) axis.normalize();
+			axes.push(axis);
+		}
+		return {element, low: local.low, high: local.high, center, corners, axes};
+	}
+	/** 反馈#426：把盒 8 角投影到某世界轴上的区间；offset 是该目标当前的世界位移 */
+	function projectStitchBox(box: StitchBox, axis: any, offset?: any): [number, number] {
+		const shift = offset ? offset.dot(axis) : 0;
+		let min = Infinity, max = -Infinity;
+		box.corners.forEach(corner => {
+			const value = corner.dot(axis) + shift;
 			min = Math.min(min, value);
 			max = Math.max(max, value);
-		}
+		});
 		return [min, max];
 	}
-	/** 反馈#426：把一段世界位移换算后同步平移 from/to/origin（三者一起动，世界效果才正好是这段位移） */
-	function translateStitchTarget(target: StitchTarget, world_delta: any) {
-		const element = target.element;
+	/** 反馈#426：候选分离轴 = 两盒各自 3 个世界轴 ∪ 两两叉积，去零后全部归一化 */
+	function getStitchCandidateAxes(a: StitchBox, b: StitchBox): any[] {
+		const axes: any[] = [];
+		const add = (axis: any) => {
+			if (!(axis.lengthSq() > 1e-12)) return;
+			axes.push(axis.clone().normalize());
+		};
+		a.axes.forEach(add);
+		b.axes.forEach(add);
+		a.axes.forEach(axis_a => b.axes.forEach(axis_b => add(new THREE.Vector3().crossVectors(axis_a, axis_b))));
+		return axes;
+	}
+	/** 反馈#426：祖先/后代关系不参与衔接（范围内的目标是叶子，这里只做防御） */
+	function areStitchRelated(a: any, b: any): boolean {
+		return !!a.getAllAncestors?.().includes(b) || !!b.getAllAncestors?.().includes(a);
+	}
+	/**
+	 * 反馈#426：世界空间 SAT 接触图。沿每个候选轴投影两盒 8 角，取「最小的区间重叠」当接触轴：
+	 * 相贴为 0、留缝为负、略穿插为正，g0 = -overlap 就是缩放前的世界分离量。
+	 * 必须取最小而不能取最大——面贴合的两块在法向重叠 0，在另两向重叠等于块厚，取最大会挑到
+	 * 与接触面垂直的轴，把相邻块沿错误方向推开（无旋转矩形块即已能证明）。
+	 */
+	function buildStitchContacts(boxes: StitchBox[]): StitchContact[] {
+		const contacts: StitchContact[] = [];
+		for (let a = 0; a < boxes.length; a++) {
+			for (let b = a + 1; b < boxes.length; b++) {
+				if (boxes[a].element === boxes[b].element) continue;
+				if (areStitchRelated(boxes[a].element, boxes[b].element)) continue;
+				let best_axis: any = null;
+				let best_overlap = Infinity;
+				let best_extents: [number, number] = [0, 0];
+				getStitchCandidateAxes(boxes[a], boxes[b]).forEach(axis => {
+					const [min_a, max_a] = projectStitchBox(boxes[a], axis);
+					const [min_b, max_b] = projectStitchBox(boxes[b], axis);
+					const overlap = Math.min(max_a, max_b) - Math.max(min_a, min_b);
+					if (overlap < best_overlap) {
+						best_overlap = overlap;
+						best_axis = axis;
+						best_extents = [max_a - min_a, max_b - min_b];
+					}
+				});
+				if (!best_axis) continue;
+				// 贴合或略穿插才算相邻
+				if (best_overlap < -stitch_contact_epsilon) continue;
+				// 穿插深度上限：完全重合 / 小块内嵌大块也能通过 SAT，当成邻居会被按有序间隙推开约一个原厚度。
+				// 容差取「沿接触轴方向的投影延伸量」的较小者，不能取全局最薄尺寸——否则细长条端头顶入会被误杀
+				const depth_limit = stitch_contact_depth_ratio * Math.min(best_extents[0], best_extents[1]);
+				if (best_overlap > depth_limit) continue;
+				const dir = best_axis.clone();
+				if (new THREE.Vector3().subVectors(boxes[b].center, boxes[a].center).dot(dir) < 0) dir.negate();
+				contacts.push({a, b, dir, g0: -best_overlap});
+			}
+		}
+		return contacts;
+	}
+	/** 反馈#426：一段世界位移 → 网格顶点空间的位移（顶点经 mesh.matrixWorld 变换，换算须含自身旋转与缩放） */
+	function getVertexSpaceDelta(element: any, world_delta: any): any {
+		const mesh = element?.mesh;
+		if (!mesh) return world_delta.clone();
+		if (mesh.parent) mesh.parent.updateWorldMatrix(true, false);
+		mesh.updateMatrixWorld(true);
+		const m = new THREE.Matrix4().copy(mesh.matrixWorld).invert().elements;
+		return new THREE.Vector3(
+			m[0] * world_delta.x + m[4] * world_delta.y + m[8] * world_delta.z,
+			m[1] * world_delta.x + m[5] * world_delta.y + m[9] * world_delta.z,
+			m[2] * world_delta.x + m[6] * world_delta.y + m[10] * world_delta.z,
+		);
+	}
+	/**
+	 * 反馈#426：把世界位移写回元素。Cube 的 from/to/origin 三处同加（几何是 from/to-origin，
+	 * 三者同加只让枢轴跟着走，世界效果正好是这段位移）；Mesh 只加顶点（它的世界位置 = 枢轴 + 顶点）。
+	 */
+	function translateStitchTarget(element: any, world_delta: any) {
+		if (element instanceof Mesh) {
+			const delta = getVertexSpaceDelta(element, world_delta);
+			for (let key in element.vertices) {
+				const vertex = element.vertices[key];
+				if (!(vertex instanceof Array)) continue;
+				vertex[0] += delta.x;
+				vertex[1] += delta.y;
+				vertex[2] += delta.z;
+			}
+			refreshStitchWorldMatrix(element);
+			return;
+		}
 		const delta = getParentSpaceDelta(element, world_delta);
 		['from', 'to', 'origin'].forEach(key => {
 			if (!(element[key] instanceof Array)) return;
@@ -313,22 +487,7 @@ export namespace ModelScaler {
 		});
 		refreshStitchWorldMatrix(element);
 	}
-	/** 反馈#426：缩放前先把目标恢复成快照数据（对话框每次改值都会重新进来，当前状态可能是上一次的结果），
-	 * 再量测三个轴的世界区间，供衔接后的整体守恒使用。 */
-	function snapshotStitchWorld(targets: StitchTarget[]) {
-		targets.forEach(target => {
-			const element = target.element;
-			const before = target.before as any;
-			['from', 'to', 'origin'].forEach(key => {
-				if (!(element[key] instanceof Array) || !(before[key] instanceof Array)) return;
-				element[key][0] = before[key][0];
-				element[key][1] = before[key][1];
-				element[key][2] = before[key][2];
-			});
-			target.world_before = [0, 1, 2].map(i => getStitchWorldInterval(element, i));
-		});
-	}
-	/** 反馈#426：组枢轴回到缩放前的值，并按官方骨骼刷新路径重排矩阵（量测快照要用缩放前的基准） */
+	/** 反馈#426：组枢轴回到缩放前的值，并按官方骨骼刷新路径重排矩阵（量测要用缩放前的基准） */
 	function refreshStitchGroup(g: Group) {
 		Canvas.updateAllBones([g]);
 		const mesh = g.mesh;
@@ -344,98 +503,122 @@ export namespace ModelScaler {
 		g.origin[2] = old_origin[2];
 		refreshStitchGroup(g);
 	}
-	/** 反馈#426：组枢轴就位后按新基准再量一次世界区间，把每个目标精确回补到衔接后记下的世界区间，
-	 * 这样父级（组）中途改过位置也不会把方块带偏。 */
-	function settleStitchTargets(targets: StitchTarget[]) {
-		targets.forEach(target => {
-			[0, 1, 2].forEach(i => {
-				const recorded = target.world_target?.[i];
-				if (!recorded) return;
-				const world_delta = recorded[0] - getStitchWorldInterval(target.element, i)[0];
-				if (Math.abs(world_delta) > scale_stitch_epsilon) {
-					translateStitchTarget(target, worldAxisVector(i, world_delta));
-				}
+	/**
+	 * 反馈#426：世界位移求解（Gauss-Seidel，24 轮）。每条接触边把「缩放后的世界分离量 s」拉回缩放前的
+	 * 分离量 g0，位移对称分摊给两侧。关闭轴的处理：把 d 在未勾选轴上的分量清零，法向明显跨屏蔽轴
+	 * （剩余模长 < 0.95）就整条边丢弃；保留下来的边方向已变，g0 必须沿新方向重算，否则会把
+	 * 同一对在 dir' 上的分离量硬拉到别的轴量出来的基准上。
+	 */
+	function solveStitchDeltas(targets: StitchTarget[], contacts: StitchContact[], axis?: Record<'x'|'y'|'z', boolean>): any[] {
+		const deltas: any[] = targets.map(() => new THREE.Vector3());
+		const active: StitchContact[] = [];
+		contacts.forEach(contact => {
+			const dir = contact.dir.clone();
+			['x', 'y', 'z'].forEach((letter, i) => {
+				if (axis && !axis[letter]) dir.setComponent(i, 0);
 			});
+			if (dir.length() < 0.95) return;
+			dir.normalize();
+			const box_a = targets[contact.a].before_box;
+			const box_b = targets[contact.b].before_box;
+			if (!box_a || !box_b) return;
+			// 沿 dir' 重新量缩放前的有序分离量（未屏蔽时与原 g0 等价）
+			const [, max_a] = projectStitchBox(box_a, dir);
+			const [min_b] = projectStitchBox(box_b, dir);
+			active.push({a: contact.a, b: contact.b, dir, g0: min_b - max_a});
+		});
+		if (!active.length) return deltas;
+		for (let iteration = 0; iteration < stitch_solve_iterations; iteration++) {
+			active.forEach(contact => {
+				const box_a = targets[contact.a].after_box ?? targets[contact.a].before_box;
+				const box_b = targets[contact.b].after_box ?? targets[contact.b].before_box;
+				if (!box_a || !box_b) return;
+				const [, max_a] = projectStitchBox(box_a, contact.dir, deltas[contact.a]);
+				const [min_b] = projectStitchBox(box_b, contact.dir, deltas[contact.b]);
+				// e > 0 说明这一对离得比缩放前更开了，a 往 +d、b 往 -d 收拢
+				const error = (min_b - max_a) - contact.g0;
+				if (Math.abs(error) < stitch_write_epsilon) return;
+				deltas[contact.a].addScaledVector(contact.dir, error / 2);
+				deltas[contact.b].addScaledVector(contact.dir, -error / 2);
+			});
+		}
+		return deltas;
+	}
+	/**
+	 * 反馈#426：按接触图并查集分连通分量，每分量整体平移「各目标世界几何中心的算术平均」之差。
+	 * 并集 AABB 中心不是旋转不变口径（旋转块在 -z 侧更长，放大后被带偏），所以守恒量取每块盒中心
+	 * 的平均值；等价条件是该分量 Σδ = 0，即整体不做净平移。分量内部相对关系不动，衔接不被破坏。
+	 */
+	function alignStitchComponents(targets: StitchTarget[], contacts: StitchContact[], deltas: any[]) {
+		const parents = targets.map((target, index) => index);
+		const find = (index: number): number => {
+			while (parents[index] !== index) {
+				parents[index] = parents[parents[index]];
+				index = parents[index];
+			}
+			return index;
+		};
+		contacts.forEach(contact => {
+			const root_a = find(contact.a);
+			const root_b = find(contact.b);
+			if (root_a !== root_b) parents[root_b] = root_a;
+		});
+		const components: number[][] = [];
+		const component_index: Record<number, number> = {};
+		targets.forEach((target, index) => {
+			const root = find(index);
+			if (component_index[root] === undefined) {
+				component_index[root] = components.length;
+				components.push([]);
+			}
+			components[component_index[root]].push(index);
+		});
+		components.forEach(members => {
+			const before_center = new THREE.Vector3();
+			const after_center = new THREE.Vector3();
+			let count = 0;
+			members.forEach(index => {
+				const before_box = targets[index].before_box;
+				const after_box = targets[index].after_box;
+				if (!before_box || !after_box) return;
+				before_center.add(before_box.center);
+				after_center.add(after_box.center).add(deltas[index]);
+				count++;
+			});
+			if (!count) return;
+			const shift = before_center.sub(after_center).divideScalar(count);
+			if (shift.length() <= stitch_write_epsilon) return;
+			members.forEach(index => deltas[index].add(shift));
 		});
 	}
 	/**
-	 * 反馈#426：缩放后沿该轴恢复原本相邻方块的世界相对关系（首块不动，后续块对准
-	 * 「前一块世界远端 + 这一对缩放前的世界间隙」），再整体平移回来，使整个选择的世界包围盒中心在该轴上不变。
-	 * 邻居图仍按缩放前的存储数据判定，量测与位移一律走世界区间：带旋转的方块存储轴与世界轴不同向，
-	 * 存储里贴合不等于世界贴合。返回该轴要补给整个选择的世界位移。
+	 * 反馈#426：own_stitch 的衔接主流程。先按缩放后的实际几何量世界盒（8 角走 matrixWorld，
+	 * 所以旋转块不会被 AABB 放大骗到），再用缩放前的世界盒建 SAT 接触图、解世界位移、写回。
 	 */
-	function stitchOnAxis(targets: StitchTarget[], i: number): number {
-		if (!targets.length) return 0;
-		const parents = targets.map((target, index) => index);
-		for (let a = 0; a < targets.length; a++) {
-			for (let b = a + 1; b < targets.length; b++) {
-				if (!areStitchNeighbors(targets[a], targets[b], i)) continue;
-				const root_a = findStitchRoot(parents, a);
-				const root_b = findStitchRoot(parents, b);
-				if (root_a !== root_b) parents[root_b] = root_a;
-			}
+	function stitchOwnTargets(targets: StitchTarget[], axis?: Record<'x'|'y'|'z', boolean>) {
+		if (targets.length < 2) return;
+		if (targets.length > stitch_target_limit) {
+			console.warn(`[ModelScaler] own_stitch skipped: ${targets.length} targets exceed ${stitch_target_limit}`);
+			return;
 		}
-		const chains: number[][] = [];
-		const chain_indexes: Record<number, number> = {};
-		targets.forEach((target, index) => {
-			const root = findStitchRoot(parents, index);
-			if (chain_indexes[root] === undefined) {
-				chain_indexes[root] = chains.length;
-				chains.push([]);
-			}
-			chains[chain_indexes[root]].push(index);
+		targets.forEach(target => {
+			const box = buildStitchBox(target.element);
+			if (box) target.after_box = box;
 		});
-		// 链内按「当前世界区间中心」排序（带旋转时存储顺序不等于世界顺序）
-		const world_centers = targets.map(target => {
-			const [low, high] = getStitchWorldInterval(target.element, i);
-			return low + high;
-		});
-		chains.forEach(chain => {
-			if (chain.length < 2) return;
-			chain.sort((a, b) => world_centers[a] - world_centers[b]);
-			let anchor: number | null = null;
-			let prev_index: number | null = null;
-			chain.forEach(index => {
-				const target = targets[index];
-				const [low, high] = getStitchWorldInterval(target.element, i);
-				if (anchor === null) {
-					// 链首原地不动（自身中心对称缩放已保证它没被挪动），当作贴合起点
-					anchor = high;
-					prev_index = index;
-					return;
-				}
-				// 反馈#426：衔接 = 恢复缩放前的世界相对关系。相邻块的缩放前世界区间可能本就重叠
-				// （存储里贴面但带旋转），按这一对的缩放前世界间隙 g0 错开锚点，不能硬推到 AABB 恰好接触
-				const before_low = targets[index].world_before?.[i]?.[0];
-				const before_high = prev_index === null ? undefined : targets[prev_index].world_before?.[i]?.[1];
-				const before_gap = before_low === undefined || before_high === undefined ? 0 : before_low - before_high;
-				const world_delta = anchor + before_gap - low;
-				if (Math.abs(world_delta) > scale_stitch_epsilon) {
-					translateStitchTarget(target, worldAxisVector(i, world_delta));
-				}
-				// 贴合后按刷新过的世界区间推进锚点
-				anchor = getStitchWorldInterval(target.element, i)[1];
-				prev_index = index;
+		const measurable = targets.filter(target => target.before_box && target.after_box);
+		if (measurable.length < 2) return;
+		const contacts = buildStitchContacts(measurable.map(target => target.before_box));
+		if (!contacts.length) return;
+		const deltas = solveStitchDeltas(measurable, contacts, axis);
+		alignStitchComponents(measurable, contacts, deltas);
+		measurable.forEach((target, index) => {
+			const delta = deltas[index];
+			if (axis) ['x', 'y', 'z'].forEach((letter, i) => {
+				if (!axis[letter]) delta.setComponent(i, 0);
 			});
+			if (delta.length() <= stitch_write_epsilon) return;
+			translateStitchTarget(target.element, delta);
 		});
-		// 整体守恒：把全部 target 的世界包围盒中心挪回缩放前快照的世界包围盒中心
-		const before_bounds: [number, number] = [Infinity, -Infinity];
-		const after_bounds: [number, number] = [Infinity, -Infinity];
-		targets.forEach(target => {
-			const [low, high] = getStitchWorldInterval(target.element, i);
-			const snapshot = target.world_before?.[i] ?? [low, high];
-			before_bounds[0] = Math.min(before_bounds[0], snapshot[0]);
-			before_bounds[1] = Math.max(before_bounds[1], snapshot[1]);
-			after_bounds[0] = Math.min(after_bounds[0], low);
-			after_bounds[1] = Math.max(after_bounds[1], high);
-		});
-		const world_center_delta = (before_bounds[0] + before_bounds[1] - after_bounds[0] - after_bounds[1]) / 2;
-		targets.forEach(target => {
-			const [low, high] = getStitchWorldInterval(target.element, i);
-			if (!target.world_target) target.world_target = [];
-			target.world_target[i] = [low + world_center_delta, high + world_center_delta] as [number, number];
-		});
-		return world_center_delta;
 	}
 	export function scaleElements(elements: OutlinerElement[], groups: Group[], size: number, origin: ArrayVector3, axis?: Record<'x'|'y'|'z', boolean>, pivot: ScalePivotMode = 'pivot') {
 		const smart_group = getSmartInstanceTransformGroup();
@@ -449,13 +632,25 @@ export namespace ModelScaler {
 			return;
 		}
 		const own_stitch = pivot === 'own_stitch';
-		const stitch_targets = own_stitch ? getStitchTargets(elements) : [];
-		/** 反馈#426：own_stitch 的衔接平移是世界位移（世界轴），组枢轴按自己的父空间换算后再跟随 */
-		const stitch_world_translate: ArrayVector3 = [0, 0, 0];
+		const stitch_targets: StitchTarget[] = [];
 		if (own_stitch) {
-			// 反馈#426：组枢轴先回到缩放前的值，再量测缩放前的世界区间（对话框每次改值都会重新进来）
+			// 反馈#426：组枢轴不参与自身中心缩放，先回到缩放前的值；目标数据也恢复成快照
+			// （对话框每次改值都会重新进来，当前数据是上一次的结果）
 			groups.forEach(g => resetStitchGroupOrigin(g));
-			snapshotStitchWorld(stitch_targets);
+			elements.forEach(restoreStitchBefore);
+			const candidates = getStitchTargets(elements);
+			if (candidates.length > stitch_target_limit) {
+				// 反馈#426：目标太多只做自身中心缩放，衔接整段跳过，不拖崩帧率
+				console.warn(`[ModelScaler] own_stitch stitching skipped: ${candidates.length} targets exceed ${stitch_target_limit}`);
+			} else {
+				// 衔接以「缩放前的世界盒」为基准，所以先量一遍
+				candidates.forEach(target => {
+					const box = buildStitchBox(target.element);
+					if (!box) return;
+					target.before_box = box;
+					stitch_targets.push(target);
+				});
+			}
 		}
 		let overflow = [];
 		elements.forEach(function(obj) {
@@ -470,6 +665,8 @@ export namespace ModelScaler {
 
 					if (own_stitch && before.from && before.to && 'from' in obj && 'to' in obj) {
 						scaleOwnCenterOnAxis(obj, before, i, size);
+					} else if (own_stitch && obj instanceof Mesh && before.vertices) {
+						scaleOwnCenterMeshOnAxis(obj, before, i, size);
 					} else {
 						if ('from' in obj) {
 							obj.from[i] = (before.from[i] - inflate - ogn) * size;
@@ -483,21 +680,21 @@ export namespace ModelScaler {
 								obj.to[i] = obj.from[i] + Math.round(obj.to[i] - obj.from[i])
 							}
 						}
+
+						if (obj instanceof Mesh) {
+							for (let key in obj.vertices) {
+								obj.vertices[key][i] = before.vertices[key][i] * size;
+							}
+						}
 					}
 
 					if ('origin' in obj) {
 						if (own_stitch) {
-							// 自身中心对称缩放不动枢轴，衔接后的整体平移另行补上
+							// 自身中心对称缩放不动枢轴，衔接位移写进几何数据
 							obj.origin[i] = before.origin[i];
 						} else {
 							obj.origin[i] = (before.origin[i] - ogn) * size;
 							obj.origin[i] = obj.origin[i] + ogn;
-						}
-					}
-
-					if (obj instanceof Mesh) {
-						for (let key in obj.vertices) {
-							obj.vertices[key][i] = before.vertices[key][i] * size;
 						}
 					}
 				} else {
@@ -534,32 +731,16 @@ export namespace ModelScaler {
 			}
 		})
 		if (own_stitch) {
-			// 反馈#426：逐轴在世界区间上贴合相邻块，整体守恒量也是世界位移
-			[0, 1, 2].forEach(i => {
-				if (!axis || axis[getAxisLetter(i)]) {
-					stitch_world_translate[i] = stitchOnAxis(stitch_targets, i);
-				}
-			});
+			// 反馈#426：按缩放后的实际世界盒求解并写回衔接位移（旋转块也走同一条路径）
+			stitchOwnTargets(stitch_targets, axis);
 		}
 		groups.forEach((g) => {
 			let old_origin = g.temp_data.old_origin ?? g.origin.slice();
 			if (own_stitch) {
-				// 反馈#426：组枢轴不参与自身中心缩放，只跟随衔接后的整体平移；
-				// 平移量是世界位移，按组自己的父空间换算后加到 old_origin 上
+				// 反馈#426：own_stitch 不动组枢轴——自身中心缩放按方块自身中心，衔接位移写进方块数据
 				g.origin[0] = old_origin[0];
 				g.origin[1] = old_origin[1];
 				g.origin[2] = old_origin[2];
-				// 嵌套组已经跟着父组一起动了，不再重复叠加同一段世界位移
-				const follows_parent = groups.some(other => other !== g && g.getAllAncestors().includes(other));
-				if (!follows_parent) {
-					[0, 1, 2].forEach(i => {
-						if (!stitch_world_translate[i]) return;
-						const delta = getParentSpaceDelta(g, worldAxisVector(i, stitch_world_translate[i]));
-						g.origin[0] += delta.x;
-						g.origin[1] += delta.y;
-						g.origin[2] += delta.z;
-					});
-				}
 				refreshStitchGroup(g);
 			} else {
 				if (!axis || axis.x) g.origin[0] = ((old_origin[0] - origin[0]) * size) + origin[0];
@@ -570,7 +751,6 @@ export namespace ModelScaler {
 				delete g.temp_data.old_origin
 			}
 		}, Group)
-		if (own_stitch) settleStitchTargets(stitch_targets);
 		if (overflow.length && Format.cube_size_limiter && !settings.deactivate_size_limit.value) {
 			overflow = overflow;
 		} else {
@@ -589,22 +769,31 @@ export namespace ModelScaler {
 		if (size === undefined) size = data.scale as number;
 		let {origin} = data;
 		let scale_groups = getScaleGroups();
+		const pivot = getActiveScalePivot();
+		// 反馈#426：own_stitch 作用在「组内方块本身」，组/容器要摊平成全部后代
+		const elements = pivot === 'own_stitch' ? resolveOwnTargets(Outliner.selected) : Outliner.selected;
 		
-		scaleElements(Outliner.selected, scale_groups, size, origin as ArrayVector3, data.axis as any, getActiveScalePivot());
+		scaleElements(elements, scale_groups, size, origin as ArrayVector3, data.axis as any, pivot);
 		
 		if (save === true) {
 			Undo.finishEdit('Scale model')
 		}
 	}
 	function cancel() {
-		Outliner.selected.forEach(function(obj) {
+		const elements = Outliner.selected.slice();
+		resolveOwnTargets(Outliner.selected).forEach(obj => {
+			if (!elements.includes(obj)) elements.push(obj);
+		});
+		elements.forEach(function(obj) {
 			if (obj === undefined) return;
 			let before = obj.temp_data.before;
-			if ('from' in obj && obj.from instanceof Array) obj.from.V3_set(before.from);
-			if ('to' in obj && obj.to instanceof Array) obj.to.V3_set(before.to);
-			if ('origin' in obj && obj.origin instanceof Array) obj.origin.V3_set(before.origin);
-			if (obj instanceof Mesh) {
+			if (!before) return;
+			if ('from' in obj && obj.from instanceof Array && before.from) obj.from.V3_set(before.from);
+			if ('to' in obj && obj.to instanceof Array && before.to) obj.to.V3_set(before.to);
+			if ('origin' in obj && obj.origin instanceof Array && before.origin) obj.origin.V3_set(before.origin);
+			if (obj instanceof Mesh && before.vertices) {
 				for (let key in obj.vertices) {
+					if (!before.vertices[key]) continue;
 					obj.vertices[key].V3_set(before.vertices[key]);
 				}
 			}
@@ -627,17 +816,17 @@ export namespace ModelScaler {
 			delete g.temp_data.old_origin
 		}, Group)
 		Canvas.updateView({
-			elements: Outliner.selected,
+			elements,
 			element_aspects: {geometry: true, transform: true},
 			groups: ModelScaler.getScaleGroups(),
 			group_aspects: {transform: true},
 			selection: true
 		})
 	}
-	function setPivot(mode: ScalePivotMode) {
+	function setPivot(mode: ScalePivotMode): boolean {
 		scale_pivot_mode = mode;
 		// 自身中心对称缩放不使用对话框的 origin 值，保留用户已填的数值
-		if (mode === 'own_stitch') return;
+		if (mode === 'own_stitch') return false;
 		let center: ArrayVector3;
 		if (mode === 'selection') {
 			center = getSelectionCenter()
@@ -645,8 +834,11 @@ export namespace ModelScaler {
 			center = Cube.selected[0]?.origin || Mesh.selected[0]?.origin;
 		}
 		if (center) {
+			// setFormValues 默认会触发 change → updateScale，所以这里返回 true 让调用方不重复调用
 			ModelScaler.dialog.setFormValues({origin: center});
+			return true;
 		}
+		return false;
 	}
 	function selectOverflow() {
 		cancel()

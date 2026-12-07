@@ -1376,6 +1376,16 @@
 		white-space: nowrap;
 		flex-grow: 1;
 	}
+	dialog div.dialog_form_buttons button.selected {
+		background-color: var(--color-accent);
+		color: var(--color-accent_text);
+		font-weight: bold;
+		box-shadow: inset 0 0 0 2px var(--color-accent_text), 0px 2px 4px rgba(0, 0, 0, 0.2);
+	}
+	dialog div.dialog_form_buttons button.selected:hover {
+		background-color: var(--color-accent);
+		color: var(--color-accent_text);
+	}
 	/*Scale*/
 	dialog#scale .form_bar_overflow_info {
 		color: #ff5767;
