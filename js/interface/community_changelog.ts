@@ -10,6 +10,14 @@ interface ChangelogEntry {
 
 const COMMUNITY_CHANGELOG: ChangelogEntry[] = [
 	{
+		version: '5.4.28',
+		date: '2026-12-05',
+		changes: [
+			'修复#426：缩放新增「自身中心对称并衔接」方式——按每个方块自身中心对称放大后自动衔接相邻方块的交界处，带旋转的方块之间同样生效',
+			'修复#426：缩放对话框的三种缩放方式按钮现在有明确的选中状态，切换后立即刷新预览',
+		],
+	},
+	{
 		version: '5.4.27',
 		date: '2026-12-04',
 		changes: [
