@@ -146,6 +146,16 @@ export const COMMUNITY_FEATURES: CommunityFeature[] = [
 		toggle: 'community_delete_empty_groups',
 	},
 	{
+		id: 'add_group_name_from_parent',
+		name: '新建组沿用父组名',
+		area: '编辑模式',
+		kind: '修改',
+		entry: '大纲 选中组 → 右键 添加分组（Ctrl+G）',
+		summary: '在分组内部新建分组时，新分组直接叫「父组名 + 数字」（父组 bone → bone1、bone2…），并按既有规则去重，不再固定叫 bone/group。选中根层级或非分组节点时命名与原来一样。',
+		compare: '原版在组内新建分组固定命名 bone（骨骼格式）或 group。',
+		toggle: 'community_group_name_from_parent',
+	},
+	{
 		id: 'bulk_rename',
 		name: '批量重命名（前缀/后缀）',
 		area: '编辑模式',

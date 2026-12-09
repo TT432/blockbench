@@ -907,6 +907,16 @@ export const Canvas = {
 		
 		return [width, height]
 	},
+	/**
+	 * 反馈#433：轮廓几何换点后必须让缓存的 boundingBox 失效。
+	 * r129 的 Box3.expandByObject 会递归进 outline 子对象，且只在 boundingBox 为 null 时才重算；
+	 * 轮廓换点只写 position 属性、不重算盒，冻结的陈旧轮廓盒被 union 进选区包围盒 → 居中算错位移。
+	 */
+	invalidateOutlineBounds(mesh) {
+		if (mesh && mesh.outline && mesh.outline.geometry) {
+			mesh.outline.geometry.boundingBox = null;
+		}
+	},
 	getSelectionBounds() {
 		let pivot_marker_parent = Canvas.pivot_marker.parent;
 		let visible_box = new THREE.Box3();

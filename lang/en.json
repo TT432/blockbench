@@ -1271,6 +1271,8 @@
 	"settings.community_group_fold_all.desc": "Community feature. Adds outliner context menu entries that recursively collapse or expand the selected group together with every nested group. Off by default: both entries are hidden (stock behavior).",
 	"settings.community_delete_empty_groups": "Delete Empty Groups",
 	"settings.community_delete_empty_groups.desc": "Community feature. Deletes every selected group that contains no elements in one step, after showing a list of the affected groups. Off by default: the entry is hidden (stock behavior).",
+	"settings.community_group_name_from_parent": "New Group Keeps Parent Name",
+	"settings.community_group_name_from_parent.desc": "Community feature. Creating a group inside another group names it after the parent group plus a number (parent bone → bone1, bone2, …) instead of the default bone/group. Off by default: new groups keep the default name (stock behavior).",
 	"settings.community_group_hide_cascade": "Group Hide Cascade (Hide Descendants)",
 	"settings.community_group_hide_cascade.desc": "Community feature. Hiding a group always writes the visibility flag of every descendant (sub groups, cubes, locators). This setting only decides what showing it again does. Off by default: each descendant is restored to its own previous state, so children you had hidden by hand stay hidden. On: every descendant becomes visible again.",
 	"settings.community_group_lock_cascade": "Group Lock Cascade & Individual Unlock",

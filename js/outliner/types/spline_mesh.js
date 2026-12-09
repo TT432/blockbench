@@ -1881,6 +1881,7 @@ new NodePreviewController(SplineMesh, {
         
         // Outlines
 		mesh.outline.geometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(arr_outline), 3));
+        Canvas.invalidateOutlineBounds(mesh);
         
         // Path Lines
         mesh.pathLine.geometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(arr_pathline), 3));

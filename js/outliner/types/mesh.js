@@ -1232,6 +1232,7 @@ new NodePreviewController(Mesh, {
 		})
 		mesh.geometry.attributes.position.needsUpdate = true;
 		mesh.outline.geometry.attributes.position.needsUpdate = true;
+		Canvas.invalidateOutlineBounds(mesh);
 		mesh.frustumCulled = false;
 	},
 	updateGeometry(element, vertex_offsets) {
@@ -1435,6 +1436,7 @@ new NodePreviewController(Mesh, {
 		mesh.geometry.computeBoundingSphere();
 		mesh.vertex_points.geometry.computeBoundingSphere();
 		mesh.outline.geometry.computeBoundingSphere();
+		Canvas.invalidateOutlineBounds(mesh);
 		mesh.frustumCulled = true;
 
 		Mesh.preview_controller.updateHighlight(element);

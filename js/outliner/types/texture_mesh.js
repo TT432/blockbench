@@ -345,6 +345,7 @@ new NodePreviewController(TextureMesh, {
 		mesh.geometry.attributes.normal.needsUpdate = true;
 
 		mesh.outline.geometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(outline_positions), 3));
+		Canvas.invalidateOutlineBounds(mesh);
 
 		mesh.geometry.computeBoundingBox();
 		mesh.geometry.computeBoundingSphere();

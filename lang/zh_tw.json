@@ -209,6 +209,8 @@
 	"settings.community_group_fold_all.desc": "社群版功能。大綱組上右鍵可遞迴折疊或展開該組及其內部所有巢狀群組。預設關閉：關閉時這兩個右鍵項都不出現（原版行為，只能逐級點三角）。",
 	"settings.community_delete_empty_groups": "刪除空群組",
 	"settings.community_delete_empty_groups.desc": "社群版功能。一次刪除所有選中的、內部沒有任何子元素的空群組，刪除前會列出將被刪除的群組供確認（可復原）。預設關閉：關閉時該右鍵項不出現（原版行為，需要逐個選取刪除）。",
+	"settings.community_group_name_from_parent": "新建群組沿用父群組名",
+	"settings.community_group_name_from_parent.desc": "社群版功能。在群組內部新建群組時，用父群組名加數字命名（父群組 bone → bone1、bone2…），不再固定叫 bone/group。預設關閉：新群組仍用預設名稱（原版行為）。",
 	"settings.community_group_hide_cascade": "群組隱藏串聯隱藏後代",
 	"settings.community_group_hide_cascade.desc": "社群版功能。隱藏群組時一律把可見性旗標寫進全部後代（子群組、方塊、定位器），本開關只決定「再次顯示時怎麼恢復」。預設關閉：按各後代原本的可見性逐個還原，先前手動隱藏的子元素保持隱藏。開啟：全部後代一律恢復為可見。",
 	"settings.community_group_lock_cascade": "群組鎖定串聯與單獨解鎖",

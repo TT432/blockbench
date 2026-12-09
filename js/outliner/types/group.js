@@ -945,6 +945,16 @@ BARS.defineActions(function() {
 					s.preview_controller.updateTransform(s);
 				})
 			} else {
+				// 反馈#432：社区版开关「新建组沿用父组名」（设置 → 社区版功能，默认关闭）。
+				// 走到这里才是「新组被插进 add_group 内部」这条路径，且 add_group 必须是分组本身
+				// （父级是 root 或非分组节点时 instanceof 为假）。包裹路径（wrap_nodes，新组与被选
+				// 节点同级）不进来，保持原版默认命名；关闭时本段整体不执行。
+				if (Settings.get('community_group_name_from_parent') && add_group instanceof Group) {
+					base_group.name = add_group.name + '1';
+					if (base_group.getTypeBehavior('unique_name')) {
+						base_group.createUniqueName();
+					}
+				}
 				base_group.addTo(add_group).init();
 			}
 

@@ -438,6 +438,7 @@ new NodePreviewController(Billboard, {
 			offset[0] - half_size[0], offset[1] + half_size[1], 0,
 		];
 		mesh.outline.geometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(outline_corners), 3));
+		Canvas.invalidateOutlineBounds(mesh);
 
 		this.dispatchEvent('update_geometry', {element});
 	},

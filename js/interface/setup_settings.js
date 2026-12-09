@@ -552,6 +552,11 @@ function setupSettings() {
 	new Setting('community_delete_empty_groups', {category: 'community', value: false, onChange() {
 		if (typeof BARS !== 'undefined') BARS.updateConditions();
 	}});
+	// 新建组沿用父组名：默认关闭。生效点 outliner/types/group.js 的 Action add_group
+	// （仅当目标父级确实是分组时，新组名改成 父组名+数字，再交给 createUniqueName 保证唯一）。
+	new Setting('community_group_name_from_parent', {category: 'community', value: false, onChange() {
+		if (typeof BARS !== 'undefined') BARS.updateConditions();
+	}});
 	// 组隐藏级联隐藏后代：默认关闭。反馈#406 后本开关只剩「恢复语义」——隐藏方向一律级联
 	// （outliner.js dragToggle / toggleElementProperty，组骨骼恒可见，见 types/group.js），
 	// 关闭 = 再点组的眼睛时按各自原值还原后代（不破坏个别元素原本的隐藏），开启 = 一律恢复为可见。

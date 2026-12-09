@@ -33,10 +33,21 @@ export const ScreencamGIFFormats = {
 					prio_color_accuracy
 				});
 				let index;
+				let transparent_index = null;
 				if (palette.length > 256) {
 					// Built-in methods
-					palette = GIFEnc.quantize(data, 256, {format, oneBitAlpha: true, clearAlphaThreshold: 127});
-					index = GIFEnc.applyPalette(data, palette, format);
+					if (vars.has_transparency) {
+						// Reserve palette slot 0 for transparency, gifenc quantization does not read alpha
+						palette = [[0, 0, 0], ...GIFEnc.quantize(data, 255, {format, oneBitAlpha: true, clearAlphaThreshold: 127})];
+						index = GIFEnc.applyPalette(data, palette.slice(1), format);
+						for (let pixel = 0; pixel < index.length; pixel++) {
+							index[pixel] = data[pixel * 4 + 3] < 127 ? 0 : index[pixel] + 1;
+						}
+						transparent_index = 0;
+					} else {
+						palette = GIFEnc.quantize(data, 256, {format, oneBitAlpha: true, clearAlphaThreshold: 127});
+						index = GIFEnc.applyPalette(data, palette, format);
+					}
 				} else {
 					// Direct flicker-free color mapping
 					index = applyPalette(data, palette, {
@@ -45,7 +56,9 @@ export const ScreencamGIFFormats = {
 						prio_color_accuracy
 					});
 				}
-				vars.gif.writeFrame(index, canvas.width, canvas.height, { palette, delay: vars.interval, transparent: vars.has_transparency });
+				let frame_options = { palette, delay: vars.interval, transparent: vars.has_transparency };
+				if (transparent_index !== null) frame_options.transparentIndex = transparent_index;
+				vars.gif.writeFrame(index, canvas.width, canvas.height, frame_options);
 				i++;
 				Blockbench.setProgress(i / vars.frame_canvases.length);
 				await new Promise(resolve => setTimeout(resolve, 0));

@@ -10,6 +10,15 @@ interface ChangelogEntry {
 
 const COMMUNITY_CHANGELOG: ChangelogEntry[] = [
 	{
+		version: '5.4.30',
+		date: '2026-12-09',
+		changes: [
+			'新增#432：新建组可沿用父组名并自动编号（社区开关，默认关闭）',
+			'修复#433：改动尺寸后使用轴居中会偏移或完全不动',
+			'修复#423：导出动图时部分材质区域变成透明',
+		],
+	},
+	{
 		version: '5.4.29',
 		date: '2026-12-05',
 		changes: [

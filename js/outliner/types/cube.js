@@ -1297,6 +1297,7 @@ new NodePreviewController(Cube, {
 			vs[1], vs[3]
 		].map(a => new THREE.Vector3().fromArray(a))
 		mesh.outline.geometry.setFromPoints(points);
+		Canvas.invalidateOutlineBounds(mesh);
 
 		this.updatePixelGrid(element);
 

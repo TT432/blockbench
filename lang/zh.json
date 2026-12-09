@@ -273,6 +273,8 @@
 	"settings.community_group_fold_all.desc": "社区版功能。大纲组上右键可递归折叠或展开该组及其内部所有嵌套分组。默认关闭：关闭时这两个右键项都不出现（原版行为，只能逐级点三角）。",
 	"settings.community_delete_empty_groups": "删除空分组",
 	"settings.community_delete_empty_groups.desc": "社区版功能。一次删除所有选中的、内部没有任何子元素的空分组，删除前会列出将被删除的分组供确认（可撤销）。默认关闭：关闭时该右键项不出现（原版行为，需要逐个选中删除）。",
+	"settings.community_group_name_from_parent": "新建组沿用父组名",
+	"settings.community_group_name_from_parent.desc": "社区版功能。在分组内部新建分组时，用父组名加数字命名（父组 bone → bone1、bone2…），不再固定叫 bone/group。默认关闭：新分组仍用默认名称（原版行为）。",
 	"settings.community_group_hide_cascade": "组隐藏级联隐藏后代",
 	"settings.community_group_hide_cascade.desc": "社区版功能。隐藏组时始终把可见性标志写进全部后代（子组、方块、定位器），本开关只决定「再次显示时怎么恢复」。默认关闭：按各后代原本的可见性逐个还原，之前手动隐藏的子元素保持隐藏。开启：全部后代一律恢复为可见。",
 	"settings.community_group_lock_cascade": "组锁定级联与单独解锁",
