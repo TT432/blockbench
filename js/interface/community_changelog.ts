@@ -10,6 +10,13 @@ interface ChangelogEntry {
 
 const COMMUNITY_CHANGELOG: ChangelogEntry[] = [
 	{
+		version: '5.4.31',
+		date: '2026-12-10',
+		changes: [
+			'优化#434：智能对象内的撤销/重做卡顿大幅降低',
+		],
+	},
+	{
 		version: '5.4.30',
 		date: '2026-12-09',
 		changes: [
