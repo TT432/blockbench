@@ -399,11 +399,52 @@ class SmartUndoSystem extends UndoSystem {
 		}
 		return true;
 	}
+	/**
+	 * 反馈#434：子页里的撤销/重做原来一律先切主工程再切回子页，一次撤销 48.3ms 里 93.5% 花在
+	 * 这两次整工程重建上（loadEditorState 37.1%、select 15.1%、fragmentSignature 15.0%、
+	 * 缩略图 canvas.toDataURL 13.9%、applyFragment 7.2%），真正的状态恢复只占 6.5%。
+	 * 本子页自己录制的条目（create_undo_save 把 smart_owner_uuid 写成发起工程的 uuid）留在子页里
+	 * 原地回放即可；主工程镜像交回 pending_pushes，等主工程下次被选中时由 onProjectLoaded → pushPending 物化。
+	 */
+	canReplayLocally(direction: 'undo' | 'redo'): boolean {
+		if (this.replaying || !(Project instanceof ModelProject)) return false;
+		const state = stateOf(Project);
+		if (!state) return false;
+		if (!ModelProject.all.find(project => project.uuid == state.parent_uuid)) return false;
+		// undo 先 index-- 再取 history[index]，redo 先取 history[index] 再 index++（见 js/undo.js）
+		const entry = (direction == 'undo' ? this.history[this.index - 1] : this.history[this.index]) as
+			{before?: SmartUndoSave, post?: SmartUndoSave} | undefined;
+		if (!entry || typeof entry != 'object') return false;
+		const tab_uuid = Project.uuid;
+		const snapshots = [entry.before, entry.post].filter(save => !!save) as SmartUndoSave[];
+		// 任一快照缺失发起者、或来自别的工程（跨标签页/主工程录制的条目）都退回 replayInParent
+		if (!snapshots.length || snapshots.some(save => save.smart_owner_uuid != tab_uuid)) return false;
+		return true;
+	}
+	/** 判定通过后留在子页里回放，不再切页；内容变化照常排进主工程的待推送队列。 */
+	replayLocally(direction: 'undo' | 'redo', remote?: boolean, amended?: boolean): boolean {
+		if (!this.canReplayLocally(direction)) return false;
+		const tab = Project as ModelProject;
+		const state = stateOf(tab);
+		if (!state) return false;
+		// 直接走原生回放，不经过 this.undo()/this.redo()，避免再次进入本判定
+		if (direction == 'undo') super.undo(remote, amended);
+		else super.redo(remote, amended);
+		const fragment = SmartObject.buildFragment(tab, state.group_uuid);
+		if (fragment && SmartObject.fragmentSignature(fragment) != state.parent_signature) {
+			queuePush(state.parent_uuid, tab.uuid, fragment);
+		}
+		return true;
+	}
 	undo(remote?: boolean, amended?: boolean): void {
+		// replayInParent 会以 this.replaying = true 调回 this.undo()，此时 Project 已是主工程，
+		// canReplayLocally 自然返回 false，不会递归。
+		if (this.replayLocally('undo', remote, amended)) return;
 		if (this.replayInParent('undo', remote, amended)) return;
 		super.undo(remote, amended);
 	}
 	redo(remote?: boolean, amended?: boolean): void {
+		if (this.replayLocally('redo', remote, amended)) return;
 		if (this.replayInParent('redo', remote, amended)) return;
 		super.redo(remote, amended);
 	}
