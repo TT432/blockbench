@@ -7,6 +7,8 @@
  * - **内容同步**：任一成员的块/组几何、UV 编辑都会镜像同步到其他成员（走镜像建模引擎）。
  * - **属性链接**：组的位移/旋转/缩放与名称也同步；「断开组属性链接」后只停这一层，
  *   组内容仍然同步，再「恢复组属性链接」即恢复（反馈#305 第 4 点）。
+ *   反馈#422（语义 C）：断链后最上级成员大组自身的组级属性独立；但大组内部的后代子组
+ *   仍按节点身份同步 origin（枢轴点）与 rotation，scale/改名/显隐保持各侧独立。
  * - **复制链**：Ctrl+D 复制任一成员时副本继承同一个链接 id，继续参与同步（第 3 点）。
  * - **翻转不传播**：对任一成员做镜像翻转只影响它自己（组内单位照常同步，第 5 点）。
  *   `transform.js` 翻转前调用 `markGroupFlip()`，`finishEdit` 据此跳过组级同步。
@@ -341,7 +343,10 @@ function placeAtIndex(node: OutlinerNode, parent: Group, index: number) {
 }
 
 function mirrorGroupTransform(source: Group, counterpart: Group, mirror: MirrorSpec,
-	before?: {own?: GroupTransformSnapshot, source?: GroupTransformSnapshot}) {
+	before?: {own?: GroupTransformSnapshot, source?: GroupTransformSnapshot},
+	options?: {scale?: boolean}) {
+	// 反馈#422：断链后成员大组内部的后代子组只同步 origin/rotation，调用方传 scale:false；
+	// 缺省（未断链、建副本等既有路径）照旧连 scale 一起写。
 	// 逐轴按镜像关系换算（反馈#305 后续③）：镜像轴绕中轴取反，非镜像轴原样沿用源值。
 	// 旋转是轴向量：绕 S 集合镜像后 r_i = det(S)·sign_i·r_i——单轴镜像时等价于
 	// 「该轴保留、另两轴取反」（与 Cube.flip 同一约定），双轴镜像时两轴取反、第三轴保留。
@@ -366,7 +371,7 @@ function mirrorGroupTransform(source: Group, counterpart: Group, mirror: MirrorS
 	}
 	// scale 只有骨骼格式的组才有；缩放不受镜像取反影响（镜像只翻方向、不翻大小），
 	// 非镜像轴同样按「对侧旧值 + 源增量」（反馈#393 第三次复报）
-	if (source.scale && counterpart.scale) {
+	if (options?.scale !== false && source.scale && counterpart.scale) {
 		let own = before?.own, pre = before?.source;
 		for (let i = 0; i < 3; i++) {
 			counterpart.scale[i] = own && pre && Array.isArray(own.scale) && Array.isArray(pre.scale)
@@ -474,10 +479,12 @@ export const SmartCopyGroup = {
 	/**
 	 * 反馈#393：一条链接的属性链接是否仍连着（= 组级同步是否开启）。
 	 *
-	 * 口径（复报回退，与用户口径一致）：**断开后只停组级**——成员根与成员内子组的位置/旋转/
-	 * 枢轴不再映射，组内容里的元素编辑、结构变化（新建/拖放/删除/解析）仍照旧同步，元素以两侧
-	 * 成员根的相对位置为基准换算（`pairMirror`）。上一轮把断链改成「整条链接全停」，用户的
-	 * 「断开后元素仍要同步映射」就不成立了。
+	 * 口径（复报回退，与用户口径一致）：**断开后只停成员大组的组级**——成员大组自身的
+	 * 位置/旋转/缩放在断链后不再映射；反馈#422（语义 C）起，成员大组内部的后代子组仍按
+	 * 节点身份同步 origin（枢轴点）与 rotation，但 scale/改名/显隐保持各侧独立。组内容里
+	 * 的元素编辑、结构变化（新建/拖放/删除/解析）仍照旧同步，元素以两侧成员根的相对位置
+	 * 为基准换算（`pairMirror`）。上一轮把断链改成「整条链接全停」，用户的「断开后元素仍要
+	 * 同步映射」就不成立了。
 	 *
 	 * 同一链接内部成员状态不一致（部分断开）时按「整条不链接」处理。
 	 */
@@ -1309,8 +1316,11 @@ export const SmartCopyGroup = {
 		}
 		if (aspects.groups) {
 			for (let group of aspects.groups.slice()) {
-				// 反馈#393 第四次复报：断开的链接不为对侧组登记配对与 pre 快照（同上）
-				if (!this.linkAttrsLinked(group)) continue;
+				// 反馈#393 第四次复报：断开的链接不为对侧组登记配对与 pre 快照（同上）。
+				// 反馈#422：断链后成员大组内部的后代子组仍要同步 origin/rotation，对侧子组会被
+				// 改写，因此必须照常登记它的配对与 pre 快照，否则撤销后对侧子组回不到原值。
+				// 只跳过断链的成员根自身。
+				if (memberRootOf(group) === group && !this.linkAttrsLinked(group)) continue;
 				let counterparts = this.equivalents(group).filter(node => node instanceof Group) as Group[];
 				if (!counterparts.length) continue;
 				let cached = MirrorModeling.cached_elements[group.uuid] ??= {} as MirrorModelingCachedData;
@@ -1461,34 +1471,45 @@ export const SmartCopyGroup = {
 				if (!edited_groups.has(group.uuid)) continue;
 				for (let partner of partners) {
 					if (edited_groups.has(partner.uuid)) continue;
-					// 第 4 点 / 反馈#393（复报口径）：断开属性链接后**组级**（成员根与成员内子组的
-					// 位移/旋转/缩放/改名）不再映射，组内容里的元素仍然同步（见上面的元素循环）。
+					// 第 4 点 / 反馈#393（复报口径）：断开属性链接后成员大组的组级属性（位移/旋转/
+					// 缩放/改名/显隐）不再映射，组内容里的元素仍然同步（见上面的元素循环）。
 					// 元素以两侧成员根为基准换算，因此不会再出现「按错误基准回填、内容错位」。
+					// 反馈#422（语义 C）：成员大组内部的后代子组不随断链独立——仍按节点身份同步
+					// origin（枢轴点）与 rotation，但 scale/改名/显隐仍保持各侧独立。成员大组自身
+					// 是否同步仍只由链接状态决定，不能把「子组可同步」套到大组上。
 					let source_link = memberLinkOf(group);
 					let partner_link = memberLinkOf(partner);
 					if (!source_link || !partner_link || source_link.id !== partner_link.id) continue;
-					if (!source_link.linked || !partner_link.linked) continue;
+					let group_root = memberRootOf(group);
+					let is_member_root = !!group_root && group_root === group;
+					let attrs_linked = source_link.linked && partner_link.linked;
+					if (is_member_root && !attrs_linked) continue;
 					// 反馈#305 后续②：属性链接断开时移动成员根，整棵成员冻结——包括其中的子组。
 					// 少了这一条时，成员根被移动后子组仍在 aspects.groups 里，会以「组内内容」
 					// 的名义同步到对侧，对侧就成了「根组不动、子组单独飞过去」（复报第 4 轮②）。
-					let group_root = memberRootOf(group);
+					// 反馈#422：移动成员大组时，绝对坐标下的子组 origin 会随级联选区一起变；
+					// 那是大组操作带出来的，不是单独编辑子组，仍按冻结处理。单独选中子组做旋转/
+					// 枢轴编辑时成员根未变，不冻结，照常同步。
 					if (group_root && frozen_members.has(group_root.uuid)) continue;
 					let before = partner.getChildlessCopy();
 					before.uuid = partner.uuid;
 					MirrorModeling.insertGroupIntoUndo(partner, aspects, before);
-					mirrorGroupTransform(group, partner, pairMirror(group, partner), this.groupBefore(group, partner));
-					this.syncName(group, partner, edited_names.get(group.uuid));
-					// 反馈#381：显隐属于组级属性——藏一侧就该把对侧一起藏起来。
-					// 只在本次编辑确实改过源组 visibility 时才同步：可见性平时是每侧独立的
-					// （#351 独显 / 集合显隐都靠这一点），若每次位移/旋转同步都照抄源值，
-					// 会把用户特意分开的显隐状态抹掉。
-					// 注意此处的必要性：眼睛开关对锁定后代不级联改写标志（#254/#265），
-					// 此时只有组自己的 visibility 变了，元素级同步拿不到任何可镜像的改动。
-					let before_visibility = this.pre_group_transforms?.get(group.uuid)?.visibility;
-					if (before_visibility !== undefined && before_visibility !== group.visibility) {
-						partner.visibility = group.visibility;
-						partner.preview_controller?.updateVisibility(partner);
-						Outliner.syncNodeDomState(partner);
+					// 断链时子组只写 origin/rotation（scale 不同步）；仍连着时逐位保持原行为。
+					mirrorGroupTransform(group, partner, pairMirror(group, partner), this.groupBefore(group, partner), {scale: attrs_linked});
+					if (attrs_linked) {
+						this.syncName(group, partner, edited_names.get(group.uuid));
+						// 反馈#381：显隐属于组级属性——藏一侧就该把对侧一起藏起来。
+						// 只在本次编辑确实改过源组 visibility 时才同步：可见性平时是每侧独立的
+						// （#351 独显 / 集合显隐都靠这一点），若每次位移/旋转同步都照抄源值，
+						// 会把用户特意分开的显隐状态抹掉。
+						// 注意此处的必要性：眼睛开关对锁定后代不级联改写标志（#254/#265），
+						// 此时只有组自己的 visibility 变了，元素级同步拿不到任何可镜像的改动。
+						let before_visibility = this.pre_group_transforms?.get(group.uuid)?.visibility;
+						if (before_visibility !== undefined && before_visibility !== group.visibility) {
+							partner.visibility = group.visibility;
+							partner.preview_controller?.updateVisibility(partner);
+							Outliner.syncNodeDomState(partner);
+						}
 					}
 					aspects.groups.safePush(partner);
 					changed = true;
@@ -1506,15 +1527,17 @@ export const SmartCopyGroup = {
 				if (this.created_nodes?.has(uuid) || edited_groups.has(uuid)) continue;
 				let root = memberRootOf(group);
 				if (!root || root === group) continue;
-				// 反馈#393（复报口径）：断开属性链接后子组的组级变换同样不补同步（与上面的组循环同口径）
-				if (!this.linkAttrsLinked(group)) continue;
+				// 反馈#422（语义 C）：断开属性链接后，成员大组内部的后代子组仍补同步 origin/
+				// rotation（枢轴点随之同步）；scale 仍按原口径只在链接连着时同步。成员大组
+				// 自身在上面已被 root === group 跳过，断链后保持独立。
+				let attrs_linked = this.linkAttrsLinked(group);
 				if (frozen_members.has(root.uuid)) continue;
 				for (let partner of this.equivalents(group).filter(node => node instanceof Group) as Group[]) {
 					if (!isInTree(partner) || changed_groups.has(partner.uuid) || edited_groups.has(partner.uuid)) continue;
 					let before = partner.getChildlessCopy();
 					before.uuid = partner.uuid;
 					MirrorModeling.insertGroupIntoUndo(partner, aspects, before);
-					mirrorGroupTransform(group, partner, pairMirror(group, partner), this.groupBefore(group, partner));
+					mirrorGroupTransform(group, partner, pairMirror(group, partner), this.groupBefore(group, partner), {scale: attrs_linked});
 					changed = true;
 				}
 			}

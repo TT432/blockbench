@@ -1,6 +1,7 @@
 import { electron, app, fs, PathModule, currentwindow, shell, ipcRenderer, process, nativeImage, SystemInfo } from './native_apis';
 import { separateThousands } from './util/math_util';
 import { silentReject, wait } from './util/util';
+import LZUTF8 from './lib/lzutf8';
 
 export const recent_projects = (function() {
 	let array: RecentProjectData[] = [];
@@ -516,6 +517,388 @@ export function findExistingFile(paths: string[]) {
 		}
 	}
 }
+// #437: 备份文件名与预览
+function truncateBackupNameCharacters(name: string, max_length: number): string {
+	try {
+		let Segmenter = (Intl as any).Segmenter;
+		if (typeof Segmenter === 'function') {
+			let segmenter = new Segmenter(undefined, {granularity: 'grapheme'});
+			let result = '';
+			let count = 0;
+			for (let segment of segmenter.segment(name)) {
+				if (count >= max_length) break;
+				result += segment.segment;
+				count++;
+			}
+			return result;
+		}
+	} catch (err) {}
+	return Array.from(name).slice(0, max_length).join('');
+}
+function sanitizeBackupShortName(name: string): string {
+	if (typeof name != 'string') name = '';
+	let short_name = name
+		.replace(/[<>:"\/\\|?*\u0000-\u001f\u007f-\u009f]/g, '')
+		.trim()
+		.replace(/[. ]+$/g, '');
+	short_name = truncateBackupNameCharacters(short_name, 16).replace(/[. ]+$/g, '');
+	return short_name;
+}
+function getBackupDisplayName(file: string): string {
+	let name = file
+		.replace(/^backup_\d+\.\d+\.\d+_\d+\.\d+_?/, '')
+		.replace(/\.bbmodel$/, '')
+		.replace(/_/g, ' ')
+		.trim();
+	return name || 'no name';
+}
+
+interface BackupPreviewFace {
+	points: THREE.Vector3[]
+	normal: THREE.Vector3
+	color: [number, number, number]
+}
+interface BackupPreviewScene {
+	faces: BackupPreviewFace[]
+	center: THREE.Vector3
+	radius: number
+	forward_direction: string
+}
+const BACKUP_PREVIEW_MAX_FACES = 20000;
+function parseBackupPreviewFile(content: string): any {
+	let text = content;
+	if (text.charCodeAt(0) === 0xFEFF) text = text.substring(1);
+	if (text.substring(0, 4) === '<lz>') {
+		text = LZUTF8.decompress(text.substring(4), {inputEncoding: 'StorageBinaryString'});
+	}
+	return JSON.parse(text);
+}
+function readBackupPreviewModel(path: string): Promise<any> {
+	return new Promise((resolve, reject) => {
+		fs.readFile(path, 'utf8', (err, content) => {
+			if (err) return reject(err);
+			try {
+				resolve(parseBackupPreviewFile(String(content)));
+			} catch (error) {
+				reject(error);
+			}
+		})
+	})
+}
+function backupPreviewVector(value: any, fallback: number[]): number[] {
+	if (!Array.isArray(value) || value.length < 3) return fallback.slice();
+	return [0, 1, 2].map(i => {
+		let number = Number(value[i]);
+		return Number.isFinite(number) ? number : fallback[i];
+	})
+}
+function backupPreviewScale(value: any): number[] {
+	if (!Array.isArray(value) || value.length < 3) return [1, 1, 1];
+	return [0, 1, 2].map(i => {
+		let number = Number(value[i]);
+		return Number.isFinite(number) ? number : 1;
+	})
+}
+function backupPreviewColor(element: any): [number, number, number] {
+	try {
+		// Textured faces are rendered without their texture, so keep them neutral
+		// instead of showing the random editor marker color.
+		if (element.faces && typeof element.faces == 'object') {
+			for (let key in element.faces) {
+				let texture = element.faces[key]?.texture;
+				if (texture !== null && texture !== undefined && texture !== false) {
+					return [145, 163, 186];
+				}
+			}
+		}
+	}
+	catch (err) {}
+	try {
+		if (typeof markerColors != 'undefined' && Number.isFinite(element?.color) && markerColors.length) {
+			let color = markerColors[Math.abs(element.color) % markerColors.length]?.pastel;
+			let hex = typeof color == 'string' ? color.replace('#', '') : '';
+			if (hex.length == 6) {
+				return [
+					parseInt(hex.substring(0, 2), 16),
+					parseInt(hex.substring(2, 4), 16),
+					parseInt(hex.substring(4, 6), 16)
+				];
+			}
+		}
+	} catch (err) {}
+	return [145, 163, 186];
+}
+function backupPreviewMatrix(position: number[], rotation: number[], scale: number[], euler_order: any): THREE.Matrix4 {
+	let deg2rad = Math.PI / 180;
+	let euler = new THREE.Euler(
+		rotation[0] * deg2rad,
+		rotation[1] * deg2rad,
+		rotation[2] * deg2rad,
+		euler_order
+	);
+	let quaternion = new THREE.Quaternion().setFromEuler(euler);
+	return new THREE.Matrix4().compose(
+		new THREE.Vector3(position[0], position[1], position[2]),
+		quaternion,
+		new THREE.Vector3(scale[0], scale[1], scale[2])
+	);
+}
+function backupPreviewElementMatrix(element: any, parent_world: THREE.Matrix4, parent_origin: number[], euler_order: any): THREE.Matrix4 {
+	let origin = backupPreviewVector(element.origin, [0, 0, 0]);
+	let rotation = backupPreviewVector(element.rotation, [0, 0, 0]);
+	let scale = backupPreviewScale(element.scale);
+	if (element.rescale === true) {
+		let factors = rotation.map(angle => {
+			angle = Math.abs(angle);
+			if (angle > 45) angle = 90 - angle;
+			return 1 / Math.cos(angle * Math.PI / 180);
+		});
+		scale = [
+			scale[0] * factors[1] * factors[2],
+			scale[1] * factors[0] * factors[2],
+			scale[2] * factors[0] * factors[1]
+		];
+	}
+	let position = [origin[0] - parent_origin[0], origin[1] - parent_origin[1], origin[2] - parent_origin[2]];
+	return parent_world.clone().multiply(backupPreviewMatrix(position, rotation, scale, euler_order));
+}
+function backupPreviewGroupMatrix(group: any, parent_world: THREE.Matrix4, parent_origin: number[], euler_order: any): THREE.Matrix4 {
+	let origin = backupPreviewVector(group.origin, [0, 0, 0]);
+	let rotation = backupPreviewVector(group.rotation, [0, 0, 0]);
+	let scale = backupPreviewScale(group.scale);
+	let position = [origin[0] - parent_origin[0], origin[1] - parent_origin[1], origin[2] - parent_origin[2]];
+	return parent_world.clone().multiply(backupPreviewMatrix(position, rotation, scale, euler_order));
+}
+function backupPreviewFaceNormal(points: THREE.Vector3[]): THREE.Vector3 {
+	let normal = new THREE.Vector3();
+	for (let i = 0; i < points.length; i++) {
+		let a = points[i];
+		let b = points[(i + 1) % points.length];
+		normal.x += (a.y - b.y) * (a.z + b.z);
+		normal.y += (a.z - b.z) * (a.x + b.x);
+		normal.z += (a.x - b.x) * (a.y + b.y);
+	}
+	if (normal.lengthSq() < 1e-12) normal.set(0, 1, 0);
+	else normal.normalize();
+	return normal;
+}
+function collectBackupPreviewScene(model: any): BackupPreviewScene | null {
+	if (!model || typeof model != 'object') return null;
+	let elements = Array.isArray(model.elements) ? model.elements : [];
+	let groups = Array.isArray(model.groups) ? model.groups : [];
+	if (!elements.length) return null;
+
+	let format;
+	try {
+		format = (typeof Formats != 'undefined' && model.meta?.model_format) ? Formats[model.meta.model_format] : null;
+	} catch (err) {}
+	let euler_order = format?.euler_order || 'ZYX';
+	let forward_direction = format?.forward_direction || '-z';
+
+	let elements_by_uuid = new Map<string, any>();
+	for (let element of elements) {
+		if (element?.uuid) elements_by_uuid.set(element.uuid, element);
+	}
+	let groups_by_uuid = new Map<string, any>();
+	for (let group of groups) {
+		if (group?.uuid) groups_by_uuid.set(group.uuid, group);
+	}
+	let seen_elements = new Set<any>();
+	let seen_groups = new Set<any>();
+	let faces: BackupPreviewFace[] = [];
+
+	function addFace(points: THREE.Vector3[], color: [number, number, number]) {
+		if (points.length < 3 || faces.length >= BACKUP_PREVIEW_MAX_FACES) return;
+		faces.push({points, normal: backupPreviewFaceNormal(points), color});
+	}
+	function addCube(element: any, world: THREE.Matrix4, color: [number, number, number]) {
+		let from = backupPreviewVector(element.from, [0, 0, 0]);
+		let to = backupPreviewVector(element.to, [0, 0, 0]);
+		let origin = backupPreviewVector(element.origin, [0, 0, 0]);
+		let inflate = Number(element.inflate);
+		if (!Number.isFinite(inflate)) inflate = 0;
+		let stretch = backupPreviewScale(element.stretch);
+		let from_face: number[] = [], to_face: number[] = [];
+		for (let axis = 0; axis < 3; axis++) {
+			let low = Math.min(from[axis], to[axis]);
+			let high = Math.max(from[axis], to[axis]);
+			let center = (low + high) / 2;
+			let half = (high - low) / 2;
+			from_face[axis] = center - (half + inflate) * stretch[axis] - origin[axis];
+			to_face[axis] = center + (half + inflate) * stretch[axis] - origin[axis];
+		}
+		let x0 = Math.min(from_face[0], to_face[0]), x1 = Math.max(from_face[0], to_face[0]);
+		let y0 = Math.min(from_face[1], to_face[1]), y1 = Math.max(from_face[1], to_face[1]);
+		let z0 = Math.min(from_face[2], to_face[2]), z1 = Math.max(from_face[2], to_face[2]);
+		let cubes: Record<string, number[][]> = {
+			west: [[x0, y0, z0], [x0, y0, z1], [x0, y1, z1], [x0, y1, z0]],
+			east: [[x1, y0, z0], [x1, y1, z0], [x1, y1, z1], [x1, y0, z1]],
+			down: [[x0, y0, z0], [x1, y0, z0], [x1, y0, z1], [x0, y0, z1]],
+			up: [[x0, y1, z0], [x0, y1, z1], [x1, y1, z1], [x1, y1, z0]],
+			north: [[x0, y0, z0], [x1, y0, z0], [x1, y1, z0], [x0, y1, z0]],
+			south: [[x0, y0, z1], [x0, y1, z1], [x1, y1, z1], [x1, y0, z1]]
+		};
+		for (let face_key in cubes) {
+			if (element.faces && element.faces[face_key] && element.faces[face_key].texture === null) continue;
+			let points = cubes[face_key].map(point => new THREE.Vector3(point[0], point[1], point[2]).applyMatrix4(world));
+			addFace(points, color);
+		}
+	}
+	function addMesh(element: any, world: THREE.Matrix4, color: [number, number, number]) {
+		let vertices = element.vertices;
+		let mesh_faces = element.faces;
+		if (!vertices || typeof vertices != 'object' || !mesh_faces || typeof mesh_faces != 'object') return;
+		for (let face_key in mesh_faces) {
+			let face = mesh_faces[face_key];
+			if (!face || face.texture === null || !Array.isArray(face.vertices)) continue;
+			let points: THREE.Vector3[] = [];
+			let valid = true;
+			for (let vertex_key of face.vertices) {
+				let vertex = vertices[vertex_key];
+				if (!Array.isArray(vertex) || vertex.length < 3) {
+					valid = false;
+					break;
+				}
+				let x = Number(vertex[0]), y = Number(vertex[1]), z = Number(vertex[2]);
+				if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) {
+					valid = false;
+					break;
+				}
+				points.push(new THREE.Vector3(x, y, z).applyMatrix4(world));
+			}
+			if (valid) addFace(points, color);
+		}
+	}
+	function addElement(element: any, parent_world: THREE.Matrix4, parent_origin: number[]) {
+		if (!element || typeof element != 'object') return;
+		let key = element.uuid || element;
+		if (seen_elements.has(key)) return;
+		seen_elements.add(key);
+		if (element.visibility === false) return;
+		let world = backupPreviewElementMatrix(element, parent_world, parent_origin, euler_order);
+		let color = backupPreviewColor(element);
+		if (element.type === 'mesh' || (element.vertices && element.faces && !Array.isArray(element.from))) {
+			addMesh(element, world, color);
+		} else if (Array.isArray(element.from) || Array.isArray(element.to)) {
+			addCube(element, world, color);
+		}
+	}
+	function addGroup(group: any, children: any[], parent_world: THREE.Matrix4, parent_origin: number[]) {
+		if (!group || typeof group != 'object') return;
+		let key = group.uuid || group;
+		if (seen_groups.has(key)) return;
+		seen_groups.add(key);
+		let origin = backupPreviewVector(group.origin, [0, 0, 0]);
+		let world = backupPreviewGroupMatrix(group, parent_world, parent_origin, euler_order);
+		if (Array.isArray(children)) {
+			for (let child of children) addOutlinerNode(child, world, origin);
+		}
+	}
+	function addOutlinerNode(node: any, parent_world: THREE.Matrix4, parent_origin: number[]) {
+		if (typeof node === 'string') {
+			if (elements_by_uuid.has(node)) {
+				addElement(elements_by_uuid.get(node), parent_world, parent_origin);
+			} else if (groups_by_uuid.has(node)) {
+				let group = groups_by_uuid.get(node);
+				addGroup(group, Array.isArray(group.children) ? group.children : [], parent_world, parent_origin);
+			}
+		} else if (node && typeof node == 'object') {
+			let group = (node.uuid && groups_by_uuid.get(node.uuid)) || node;
+			let children = Array.isArray(node.children) ? node.children : (Array.isArray(group.children) ? group.children : []);
+			addGroup(group, children, parent_world, parent_origin);
+		}
+	}
+
+	let root_world = new THREE.Matrix4();
+	if (Array.isArray(model.outliner)) {
+		for (let node of model.outliner) addOutlinerNode(node, root_world, [0, 0, 0]);
+	}
+	// Groups that are not referenced by the outliner (old backups) may still carry nested children
+	for (let group of groups) {
+		if (!seen_groups.has(group.uuid || group) && Array.isArray(group.children)) {
+			addGroup(group, group.children, root_world, [0, 0, 0]);
+		}
+	}
+	// If the outliner is missing or damaged, still render elements that were not reached
+	for (let element of elements) {
+		if (!seen_elements.has(element.uuid || element)) addElement(element, root_world, [0, 0, 0]);
+	}
+	if (!faces.length) return null;
+
+	let bounds = new THREE.Box3();
+	for (let face of faces) {
+		for (let point of face.points) bounds.expandByPoint(point);
+	}
+	if (bounds.isEmpty()) return null;
+	let center = bounds.getCenter(new THREE.Vector3());
+	let radius = bounds.getSize(new THREE.Vector3()).length() / 2;
+	if (!Number.isFinite(radius) || radius <= 1e-6) return null;
+	return {faces, center, radius, forward_direction};
+}
+function renderBackupPreviewScene(canvas: HTMLCanvasElement, scene: BackupPreviewScene) {
+	let context = canvas.getContext('2d');
+	if (!context) throw new Error('2D canvas context is unavailable');
+	let width = canvas.width, height = canvas.height;
+	context.clearRect(0, 0, width, height);
+	if (!width || !height) return;
+	let camera_offsets: Record<string, number[]> = {
+		'-z': [-40, 20, -40],
+		'+z': [40, 20, 40],
+		'-x': [-40, 20, 40],
+		'+x': [40, 20, -40]
+	};
+	let offset = camera_offsets[scene.forward_direction] || camera_offsets['-z'];
+	let camera_direction = new THREE.Vector3(offset[0], offset[1], offset[2]).normalize();
+	let fov = 45 * Math.PI / 180;
+	let aspect = width / height;
+	let half_height_angle = Math.atan(Math.tan(fov / 2) * aspect);
+	let distance = scene.radius / Math.sin(Math.min(fov / 2, half_height_angle)) * 1.06;
+	let camera_position = scene.center.clone().add(camera_direction.clone().multiplyScalar(distance));
+	let view_direction = scene.center.clone().sub(camera_position).normalize();
+	let right = new THREE.Vector3().crossVectors(view_direction, new THREE.Vector3(0, 1, 0));
+	if (right.lengthSq() < 1e-8) right.set(1, 0, 0);
+	else right.normalize();
+	let up = new THREE.Vector3().crossVectors(right, view_direction).normalize();
+	let focal = (height / 2) / Math.tan(fov / 2);
+	let light = new THREE.Vector3(-0.45, 0.8, -0.35).normalize();
+	let projected: {points: number[][], depth: number, fill: string}[] = [];
+	for (let face of scene.faces) {
+		let points: number[][] = [];
+		let depth_sum = 0;
+		let visible = true;
+		for (let point of face.points) {
+			let relative = point.clone().sub(camera_position);
+			let depth = relative.dot(view_direction);
+			if (!(depth > 0.0001)) {
+				visible = false;
+				break;
+			}
+			let x = relative.dot(right);
+			let y = relative.dot(up);
+			points.push([width / 2 + x * focal / depth, height / 2 - y * focal / depth]);
+			depth_sum += depth;
+		}
+		if (!visible || points.length < 3) continue;
+		let shade = 0.55 + 0.45 * Math.abs(face.normal.dot(light));
+		let fill = 'rgb(' + Math.round(face.color[0] * shade) + ',' + Math.round(face.color[1] * shade) + ',' + Math.round(face.color[2] * shade) + ')';
+		projected.push({points, depth: depth_sum / points.length, fill});
+	}
+	projected.sort((a, b) => b.depth - a.depth);
+	context.lineJoin = 'round';
+	context.lineWidth = 1;
+	context.strokeStyle = 'rgba(20, 28, 40, 0.28)';
+	for (let face of projected) {
+		context.beginPath();
+		context.moveTo(face.points[0][0], face.points[0][1]);
+		for (let i = 1; i < face.points.length; i++) {
+			context.lineTo(face.points[i][0], face.points[i][1]);
+		}
+		context.closePath();
+		context.fillStyle = face.fill;
+		context.fill();
+		context.stroke();
+	}
+}
 //Backup
 export function createBackup(init: boolean) {
 	setTimeout(createBackup, limitNumber(parseFloat(settings.backup_interval.value as string), 1, 10e8)*60000)
@@ -547,7 +930,7 @@ export function createBackup(init: boolean) {
 	if (init || !Project || (elements.length === 0 && Texture.all.length === 0)) return;
 
 	let model = Codecs.project.compile({compressed: true, backup: true});
-	let short_name = Project.name.replace(/[.]/g, '_').replace(/[^a-zA-Z0-9._-]/g, '').substring(0, 16);
+	let short_name = sanitizeBackupShortName(Project.name);
 	if (short_name) short_name = '_' + short_name;
 	let file_name = 'backup_'+d.getDate()+'.'+(d.getMonth()+1)+'.'+(d.getFullYear()-2000)+'_'+d.getHours()+'.'+d.getMinutes() + short_name;
 	let file_path = folder_path+osfs+file_name+'.bbmodel';
@@ -579,7 +962,7 @@ BARS.defineActions(() => {
 				let entry = {
 					id: file,
 					path,
-					name: file.replace(/backup_\d+\.\d+\.\d+_\d+\.\d+_?/, '').replace(/\.bbmodel$/, '').replace(/_/g, ' ') || 'no name',
+					name: getBackupDisplayName(file),
 					date: stats.mtime.toLocaleDateString(),
 					time: stats.mtime.toLocaleTimeString().replace(/:\d+ /, ' '),
 					date_long: stats.mtime.toString(),
@@ -590,11 +973,15 @@ BARS.defineActions(() => {
 			})
 			entries.sort((a, b) => b.timestamp - a.timestamp);
 
+			const preview_enabled = Settings.get('community_backup_preview') === true;
+			let preview_token = 0;
+			let preview_timer = null;
+
 			let selected;
 			const dialog = new Dialog({
 				id: 'view_backups',
 				title: 'action.view_backups',
-				width: 720,
+				width: preview_enabled ? 960 : 720,
 				buttons: ['dialog.confirm', 'dialog.view_backups.open_folder', 'dialog.cancel'],
 				component: {
 					data() {return {
@@ -602,12 +989,22 @@ BARS.defineActions(() => {
 						page: 0,
 						per_page: 80,
 						search_term: '',
-						selected: (selected_id ? entries.find(e => e.id == selected_id) : null)
+						selected: (selected_id ? entries.find(e => e.id == selected_id) : null),
+						preview_enabled,
+						preview_status: preview_enabled ? 'idle' : 'hidden',
+						preview_layout_style: 'display:flex;gap:12px;align-items:flex-start;',
+						preview_list_column_style: 'flex:1 1 0;min-width:0;',
+						preview_panel_style: 'flex:0 0 240px;min-width:0;display:flex;flex-direction:column;gap:6px;',
+						preview_frame_style: 'position:relative;width:100%;aspect-ratio:1/1;border:1px solid var(--color-border);border-radius:6px;background:var(--color-background);overflow:hidden;box-sizing:border-box;',
+						preview_canvas_style: 'display:block;width:100%;height:100%;',
+						preview_message_style: 'position:absolute;inset:0;display:flex;align-items:center;justify-content:center;padding:12px;box-sizing:border-box;text-align:center;font-size:13px;color:var(--color-subtle_text);pointer-events:none;',
+						preview_caption_style: 'font-size:12px;color:var(--color-subtle_text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;'
 					}},
 					methods: {
 						select(backup) {
 							selected = this.selected = backup;
 							selected_id = backup.id;
+							if (this.preview_enabled) this.loadPreview(backup);
 						},
 						open() {
 							dialog.confirm();
@@ -615,9 +1012,90 @@ BARS.defineActions(() => {
 						setPage(number) {
 							this.page = number;
 							this.$refs.backups_list.scrollTop = 0;
+						},
+						loadPreview(backup) {
+							const token = ++preview_token;
+							if (preview_timer) {
+								clearTimeout(preview_timer);
+								preview_timer = null;
+							}
+							this.clearPreviewCanvas();
+							if (!backup) {
+								this.preview_status = 'idle';
+								return;
+							}
+							this.preview_status = 'loading';
+							preview_timer = setTimeout(() => {
+								preview_timer = null;
+								if (token !== preview_token) return;
+								readBackupPreviewModel(backup.path).then(model => {
+									if (token !== preview_token) return;
+									let scene = null;
+									try {
+										scene = collectBackupPreviewScene(model);
+									} catch (err) {
+										console.warn('Failed to build backup preview', err);
+									}
+									if (!scene || !scene.faces.length) {
+										this.preview_status = 'empty';
+										return;
+									}
+									let canvas = this.$refs.preview_canvas;
+									if (!canvas) {
+										this.preview_status = 'error';
+										return;
+									}
+									try {
+										renderBackupPreviewScene(canvas, scene);
+										this.preview_status = 'ready';
+									} catch (err) {
+										console.warn('Failed to render backup preview', err);
+										this.clearPreviewCanvas();
+										this.preview_status = 'error';
+									}
+								}).catch(err => {
+									if (token !== preview_token) return;
+									console.warn('Failed to read backup preview', err);
+									this.clearPreviewCanvas();
+									this.preview_status = 'error';
+								})
+							}, 80);
+						},
+						clearPreviewCanvas() {
+							let canvas = this.$refs.preview_canvas;
+							if (!canvas || !canvas.width || !canvas.height) return;
+							let context = canvas.getContext('2d');
+							if (context) context.clearRect(0, 0, canvas.width, canvas.height);
+						},
+						releasePreview() {
+							preview_token++;
+							if (preview_timer) {
+								clearTimeout(preview_timer);
+								preview_timer = null;
+							}
+							let canvas = this.$refs.preview_canvas;
+							if (canvas) {
+								let context = canvas.getContext('2d');
+								if (context && canvas.width && canvas.height) context.clearRect(0, 0, canvas.width, canvas.height);
+								canvas.width = 0;
+								canvas.height = 0;
+							}
+							this.preview_status = 'idle';
 						}
 					},
+					mounted() {
+						if (this.preview_enabled && this.selected) this.loadPreview(this.selected);
+					},
+					beforeDestroy() {
+						this.releasePreview();
+					},
 					computed: {
+						preview_message() {
+							if (this.preview_status === 'loading') return tl('dialog.view_backups.preview_loading', undefined, 'Loading preview...');
+							if (this.preview_status === 'empty') return tl('dialog.view_backups.preview_empty', undefined, 'No visible geometry');
+							if (this.preview_status === 'error') return tl('dialog.view_backups.preview_unavailable', undefined, 'Unable to preview');
+							return tl('dialog.view_backups.preview_hint', undefined, 'Select a backup to preview');
+						},
 						filtered_backups() {
 							let term = this.search_term.toLowerCase();
 							return this.backups.filter(backup => {
@@ -641,21 +1119,51 @@ BARS.defineActions(() => {
 							<div class="bar">
 								<search-bar v-model="search_term" @input="setPage(0)"></search-bar>
 							</div>
-							<ul id="view_backups_list" class="list" ref="backups_list">
-								<li v-for="backup in viewed_backups" :key="backup.id" :class="{selected: selected == backup}" @dblclick="open(backup)" @click="select(backup);">
-									<span :title="backup.id">{{ backup.name }}</span>
-									<div class="view_backups_info_field" :title="backup.date_long">{{ backup.date }}</div>
-									<div class="view_backups_info_field" :title="backup.date_long">{{ backup.time }}</div>
-									<div class="view_backups_info_field">{{ backup.size }}</div>
-								</li>
-							</ul>
-							<ol class="pagination_numbers" v-if="pages.length > 1">
-								<li v-for="number in pages" :class="{selected: page == number}" @click="setPage(number)">{{ number+1 }}</li>
-							</ol>
+							<template v-if="preview_enabled">
+								<div :style="preview_layout_style">
+									<div :style="preview_list_column_style">
+										<ul id="view_backups_list" class="list" ref="backups_list">
+											<li v-for="backup in viewed_backups" :key="backup.id" :class="{selected: selected == backup}" @dblclick="open(backup)" @click="select(backup);">
+												<span :title="backup.id">{{ backup.name }}</span>
+												<div class="view_backups_info_field" :title="backup.date_long">{{ backup.date }}</div>
+												<div class="view_backups_info_field" :title="backup.date_long">{{ backup.time }}</div>
+												<div class="view_backups_info_field">{{ backup.size }}</div>
+											</li>
+										</ul>
+										<ol class="pagination_numbers" v-if="pages.length > 1">
+											<li v-for="number in pages" :class="{selected: page == number}" @click="setPage(number)">{{ number+1 }}</li>
+										</ol>
+									</div>
+									<div :style="preview_panel_style">
+										<div :style="preview_frame_style">
+											<canvas ref="preview_canvas" width="440" height="440" :style="preview_canvas_style"></canvas>
+											<div v-if="preview_status !== 'ready'" :style="preview_message_style">{{ preview_message }}</div>
+										</div>
+										<div v-if="selected" :style="preview_caption_style" :title="selected.id">{{ selected.name }}</div>
+									</div>
+								</div>
+							</template>
+							<template v-else>
+								<ul id="view_backups_list" class="list" ref="backups_list">
+									<li v-for="backup in viewed_backups" :key="backup.id" :class="{selected: selected == backup}" @dblclick="open(backup)" @click="select(backup);">
+										<span :title="backup.id">{{ backup.name }}</span>
+										<div class="view_backups_info_field" :title="backup.date_long">{{ backup.date }}</div>
+										<div class="view_backups_info_field" :title="backup.date_long">{{ backup.time }}</div>
+										<div class="view_backups_info_field">{{ backup.size }}</div>
+									</li>
+								</ul>
+								<ol class="pagination_numbers" v-if="pages.length > 1">
+									<li v-for="number in pages" :class="{selected: page == number}" @click="setPage(number)">{{ number+1 }}</li>
+								</ol>
+							</template>
 						</div>
 					`
 				},
 				onButton(button) {
+					preview_token++;
+					if (dialog.content_vue && typeof dialog.content_vue.releasePreview == 'function') {
+						dialog.content_vue.releasePreview();
+					}
 					if (button == 1) {
 						shell.openPath(backup_directory);
 					}

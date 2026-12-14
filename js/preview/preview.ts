@@ -2797,6 +2797,15 @@ BARS.defineActions(function() {
 		linked_setting: 'pixel_grid'
 	})
 
+	// 反馈#435：撤销/重做后按恢复后的姿态重建像素网格盒。
+	// 方块/网格的网格盒在默认关闭「像素网格跟随旋转」时创建后姿态冻结；组级撤销只更新组矩阵、
+	// 不会重建子元素的网格盒，网格因此停在撤销前的姿态。这里在数据恢复完成后统一重建一次。
+	Blockbench.on('undo redo', () => {
+		if ((Modes.paint && settings.painting_grid.value) || (Modes.edit && settings.pixel_grid.value)) {
+			Canvas.updatePixelGrid();
+		}
+	});
+
 	function getRotatedIcon(key, angle) {
 		let icon_node = Blockbench.getIconNode(key);
 		icon_node.style.transform = `rotate(${angle}deg)`;

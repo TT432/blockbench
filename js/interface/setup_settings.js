@@ -465,6 +465,12 @@ function setupSettings() {
 	// 反馈#346：顶点捕捉平移组内元素时，所选组的枢轴点是否跟着一起平移（默认关闭，保持上游语义：
 	// 枢轴点留在原地）。生效点见 vertex_snap.js moveElements() → computeGroupParentDelta()。
 	new Setting('community_vertex_snap_group_pivot_follow', {category: 'community', value: false});
+	// 反馈#436：顶点与枢轴点重合时优先选择顶点还是枢轴点（默认关闭：重合时取枢轴点）。
+	// 生效点见 vertex_snap.js resolveCoincidentVertexPick() / canvasClick()。
+	new Setting('community_vertex_snap_prefer_vertex', {category: 'community', value: false});
+	// 反馈#437：查看备份对话框是否在右侧显示所选备份的初始角度缩略图（默认关闭，保持原版对话框）。
+	// 生效点见 desktop.ts view_backups 动作。
+	new Setting('community_backup_preview', {category: 'community', value: false});
 
 	// 默认关闭（用户要求全部默认关）：粘贴结构时不携带贴图，回到上游行为。
 	new Setting('community_paste_with_textures', {category: 'community', value: false});

@@ -676,6 +676,7 @@ export const BARS = {
 				'vertex_snap_intersections',
 				'vertex_snap_pixel_grid',
 				'vertex_snap_group_pivot_follow',
+				'vertex_snap_prefer_vertex',
 				'selection_mode',
 				'spline_selection_mode',
 				'spline_handle_mode',

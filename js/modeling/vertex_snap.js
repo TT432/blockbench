@@ -48,6 +48,56 @@ function saveRotateOptions(form) {
 const CORNER_AXIS_MAP = [[1,1,1],[1,1,0],[1,0,1],[1,0,0],[0,1,0],[0,1,1],[0,0,0],[0,0,1]];
 
 /**
+ * 反馈#436：点击位置同时是「真实顶点」和「枢轴点（元素局部原点）」时，决定当前该取哪一个。
+ * 只在二者确实重合时返回结果；不重合时返回 null，走原来的选取逻辑。
+ * 开关打开取顶点，关闭取枢轴点（对应反馈里的「顶点与枢轴点重合时优先选择顶点，反之则枢轴点」）。
+ * 返回的 vertex / vertex_index 用于「取顶点」；pivot_vertex / pivot_vertex_index 用于「取枢轴点」。
+ */
+function resolveCoincidentVertexPick(data) {
+	if (!data || data.type !== 'vertex' || !data.element) return null;
+	const element = data.element;
+	const is_zero = vector => vector === undefined || (
+		Math.abs(vector[0]) < 1e-9 && Math.abs(vector[1]) < 1e-9 && Math.abs(vector[2]) < 1e-9
+	);
+	let clicked_local;
+	if (Array.isArray(data.vertex)) clicked_local = data.vertex;
+	else if (typeof data.vertex === 'string') clicked_local = element.vertices?.[data.vertex];
+	else clicked_local = undefined;
+	if (!is_zero(clicked_local)) return null;
+
+	let vertex, vertex_index, pivot_vertex, pivot_vertex_index;
+	if (element.vertices && typeof element.vertices === 'object') {
+		// 网格/样条：顶点是 key；枢轴候选在 Points 尾部，预览映射为 undefined
+		const keys = Object.keys(element.vertices);
+		const key = keys.find(vkey => is_zero(element.vertices[vkey]));
+		if (!key) return null;
+		vertex = key;
+		vertex_index = keys.indexOf(key);
+		pivot_vertex = undefined;
+		pivot_vertex_index = keys.length;
+	} else if (element.mesh?.geometry?.attributes?.position) {
+		// 方块：顶点标记的候选顺序与 addVertices 一致——局部顶点去重后追加 [0,0,0] 枢轴
+		const positions = element.mesh.geometry.attributes.position.array;
+		const unique = [];
+		for (let i = 0; i + 2 < positions.length; i += 3) {
+			const x = positions[i], y = positions[i + 1], z = positions[i + 2];
+			if (!unique.some(v => Math.abs(v[0] - x) < 1e-9 && Math.abs(v[1] - y) < 1e-9 && Math.abs(v[2] - z) < 1e-9)) {
+				unique.push([x, y, z]);
+			}
+		}
+		const index = unique.findIndex(v => is_zero(v));
+		if (index < 0) return null;
+		vertex = [0, 0, 0];
+		vertex_index = index;
+		pivot_vertex = [0, 0, 0];
+		pivot_vertex_index = unique.length;
+	} else {
+		return null;
+	}
+	return { prefer_vertex: !!Settings.get('community_vertex_snap_prefer_vertex'), vertex, vertex_index, pivot_vertex, pivot_vertex_index };
+}
+
+/**
  * 反馈#346 / #412：把一段世界位移换算成组所在「父空间」的位移（「顶点捕捉时组枢轴点跟随」）。
  *
  * 组的世界位移是父级变换作用于父空间位移的结果，所以把前后两个世界位置都换算到父空间再相减：
@@ -847,6 +897,19 @@ export const Vertexsnap = {
 		if (!data) return;
 		if (data.type !== 'vertex' && ['locator', 'null_object'].includes(data.element?.type) == false) return;
 
+		// 反馈#436：顶点与枢轴点重合时按社区开关决定取哪一个；不重合时保持原逻辑
+		const coincident_pick = resolveCoincidentVertexPick(data);
+		let forced_move_pivot;
+		if (coincident_pick) {
+			if (coincident_pick.prefer_vertex) {
+				data = Object.assign({}, data, {vertex: coincident_pick.vertex, vertex_index: coincident_pick.vertex_index});
+				forced_move_pivot = false;
+			} else {
+				data = Object.assign({}, data, {vertex: coincident_pick.pivot_vertex, vertex_index: coincident_pick.pivot_vertex_index});
+				forced_move_pivot = true;
+			}
+		}
+
 		if (Vertexsnap.step1) {
 			Vertexsnap.step1 = false;
 			Vertexsnap.vertex_pos = Vertexsnap.getGlobalVertexPos(data.element, data.vertex);
@@ -858,7 +921,9 @@ export const Vertexsnap = {
 			Vertexsnap.vertex_local = data.vertex instanceof Array
 				? data.vertex.slice()
 				: (typeof data.vertex == 'string' ? data.element.vertices?.[data.vertex]?.slice() : undefined);
-			Vertexsnap.move_pivot = data.vertex instanceof Array ? data.vertex.allEqual(0) : data.vertex == undefined;
+			Vertexsnap.move_pivot = forced_move_pivot !== undefined
+				? forced_move_pivot
+				: (data.vertex instanceof Array ? data.vertex.allEqual(0) : data.vertex == undefined);
 			Vertexsnap.elements = Outliner.selected.slice();
 			Vertexsnap.groups = Group.multi_selected.slice();
 			Vertexsnap.previous_mesh_selection = JSON.parse(JSON.stringify(Project.mesh_selection));
@@ -1273,6 +1338,13 @@ new Toggle('vertex_snap_group_pivot_follow', {
 	category: 'edit',
 	icon: 'my_location',
 	linked_setting: 'community_vertex_snap_group_pivot_follow',
+})
+
+// 反馈#436：顶点与枢轴点重合时优先选择顶点还是枢轴点（默认关闭：重合时取枢轴点）
+new Toggle('vertex_snap_prefer_vertex', {
+	category: 'edit',
+	icon: 'filter_center_focus',
+	linked_setting: 'community_vertex_snap_prefer_vertex',
 })
 
 Object.assign(window, {
