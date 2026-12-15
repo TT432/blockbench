@@ -736,6 +736,8 @@ export const Canvas = {
 			copy.position.copy(Canvas.scene.position).multiplyScalar(-1);
 			copy.rotation.set(0, 0, 0);
 			copy.scale.set(1, 1, 1);
+			// Cube outlines disable matrixAutoUpdate. Commit the inverse scene offset on the clone too.
+			copy.updateMatrix();
 
 			copy.name = obj.uuid+'_ghost_outline';
 			Canvas.outlines.add(copy);

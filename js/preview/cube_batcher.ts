@@ -562,6 +562,8 @@ export const CubeBatcher = {
 		mesh.no_export = true;
 		mesh.frustumCulled = false; // 单网格含全部 cube，视锥剔除无意义且包围盒需逐帧维护
 		Project.model_3d.add(mesh);
+		// #440：重建发生在本帧矩阵遍历之后。新批次首帧也要继承 Java 等格式的场景偏移。
+		mesh.updateMatrixWorld(true);
 
 		let batch: BatchRecord = {
 			material, mesh, geometry,
@@ -707,6 +709,8 @@ export const CubeBatcher = {
 		if (!Project || typeof Cube === 'undefined') return;
 		let t0 = performance.now();
 		this.resetUpdateRanges();
+		// 重建、追加槽位和增量更新都会烘焙顶点，必须使用同一帧的 model_3d 逆矩阵。
+		this._tmpModelInv.copy(Project.model_3d.matrixWorld).invert();
 
 		// 贴图 alpha 缓存刷新 → 全部分类结果过期（必须在早退之前：此时可能还没有任何批次）
 		if (this.translucencyEpochChanged()) this.markStructuralDirty();
@@ -735,9 +739,6 @@ export const CubeBatcher = {
 			this.stats.watch_ms = performance.now() - t0;
 			return;
 		}
-
-		// model_3d 逆矩阵：烘到 model_3d 空间（model_3d 自身变换由批次网格继承，无需重烘）
-		this._tmpModelInv.copy(Project.model_3d.matrixWorld).invert();
 
 		let rebaked = 0;
 		let slots = this._slot_list;

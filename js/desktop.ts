@@ -565,20 +565,36 @@ interface BackupPreviewScene {
 	forward_direction: string
 }
 const BACKUP_PREVIEW_MAX_FACES = 20000;
-function parseBackupPreviewFile(content: string): any {
-	let text = content;
-	if (text.charCodeAt(0) === 0xFEFF) text = text.substring(1);
-	if (text.substring(0, 4) === '<lz>') {
-		text = LZUTF8.decompress(text.substring(4), {inputEncoding: 'StorageBinaryString'});
+function decodeBackupText(content: string): string {
+	let text = content.charCodeAt(0) === 0xFEFF ? content.substring(1) : content;
+	return text.startsWith('<lz>') ? LZUTF8.decompress(text.substring(4), {inputEncoding: 'StorageBinaryString'}) : text;
+}
+// #437：旧文件名可能已丢掉全部或部分中文。bbmodel 在 meta 后写入工程名，
+// 只读文件头，避免在翻页或搜索时把全部贴图和几何数据解压到内存。
+async function readBackupProjectName(path: string): Promise<string | undefined> {
+	try {
+		let file = await fs.promises.open(path, 'r');
+		let buffer = new Uint8Array(4096);
+		let length: number;
+		try {
+			length = (await file.read(buffer, 0, buffer.length, 0)).bytesRead;
+		} finally {
+			await file.close();
+		}
+		let text = decodeBackupText(new TextDecoder().decode(buffer.subarray(0, length), {stream: length === buffer.length}));
+		// 限定顶层前缀，不能把 elements / textures 的 name 误当成工程名。
+		let match = /^\s*\{\s*(?:"meta"\s*:\s*\{[^{}]*\}\s*,\s*)?"name"\s*:\s*("(?:[^"\\]|\\.)*")\s*[,}]/.exec(text);
+		if (match) return JSON.parse(match[1]).trim() || undefined;
+	} catch {
+		// 损坏、已清理或无法读取的备份仍显示原文件名。
 	}
-	return JSON.parse(text);
 }
 function readBackupPreviewModel(path: string): Promise<any> {
 	return new Promise((resolve, reject) => {
 		fs.readFile(path, 'utf8', (err, content) => {
 			if (err) return reject(err);
 			try {
-				resolve(parseBackupPreviewFile(String(content)));
+				resolve(JSON.parse(decodeBackupText(String(content))));
 			} catch (error) {
 				reject(error);
 			}
@@ -959,10 +975,12 @@ BARS.defineActions(() => {
 				let stats = fs.statSync(path);
 				
 				let size = `${separateThousands(Math.round(stats.size / 1024))} KB`;
+				let file_name = getBackupDisplayName(file);
 				let entry = {
 					id: file,
 					path,
-					name: getBackupDisplayName(file),
+					name: file_name,
+					file_name,
 					date: stats.mtime.toLocaleDateString(),
 					time: stats.mtime.toLocaleTimeString().replace(/:\d+ /, ' '),
 					date_long: stats.mtime.toString(),
@@ -977,7 +995,10 @@ BARS.defineActions(() => {
 			let preview_token = 0;
 			let preview_timer = null;
 
-			let selected;
+			let selected = selected_id ? entries.find(entry => entry.id === selected_id) : null;
+			let pending_names: typeof entries = [];
+			const checked_names = new Set<string>();
+			let reading_names = false;
 			const dialog = new Dialog({
 				id: 'view_backups',
 				title: 'action.view_backups',
@@ -989,7 +1010,7 @@ BARS.defineActions(() => {
 						page: 0,
 						per_page: 80,
 						search_term: '',
-						selected: (selected_id ? entries.find(e => e.id == selected_id) : null),
+						selected,
 						preview_enabled,
 						preview_status: preview_enabled ? 'idle' : 'hidden',
 						preview_layout_style: 'display:flex;gap:12px;align-items:flex-start;',
@@ -1012,6 +1033,27 @@ BARS.defineActions(() => {
 						setPage(number) {
 							this.page = number;
 							this.$refs.backups_list.scrollTop = 0;
+							if (number === 0 && this.$refs.pages) this.$refs.pages.scrollLeft = 0;
+							this.loadNames();
+						},
+						async loadNames() {
+							// 普通浏览只查当前页，搜索时再查其他页。翻页替换队列，不叠加并发。
+							let candidates = this.search_term ? entries : this.viewed_backups;
+							pending_names = candidates.filter(entry => !checked_names.has(entry.id)).reverse();
+							if (reading_names) return;
+							reading_names = true;
+							try {
+								while (pending_names.length) {
+									let batch = pending_names.splice(-8);
+									for (let entry of batch) checked_names.add(entry.id);
+									let names = await Promise.all(batch.map(entry => readBackupProjectName(entry.path)));
+									batch.forEach((entry, i) => {
+										if (names[i]) entry.name = names[i];
+									});
+								}
+							} finally {
+								reading_names = false;
+							}
 						},
 						loadPreview(backup) {
 							const token = ++preview_token;
@@ -1083,10 +1125,15 @@ BARS.defineActions(() => {
 							this.preview_status = 'idle';
 						}
 					},
+					watch: {
+						search_term() { this.setPage(0); }
+					},
 					mounted() {
+						this.loadNames();
 						if (this.preview_enabled && this.selected) this.loadPreview(this.selected);
 					},
 					beforeDestroy() {
+						pending_names.length = 0;
 						this.releasePreview();
 					},
 					computed: {
@@ -1098,8 +1145,9 @@ BARS.defineActions(() => {
 						},
 						filtered_backups() {
 							let term = this.search_term.toLowerCase();
+							if (!term) return this.backups;
 							return this.backups.filter(backup => {
-								return backup.name.includes(term);
+								return backup.name.toLowerCase().includes(term) || backup.file_name.toLowerCase().includes(term);
 							})
 						},
 						viewed_backups() {
@@ -1117,49 +1165,35 @@ BARS.defineActions(() => {
 					template: `
 						<div>
 							<div class="bar">
-								<search-bar v-model="search_term" @input="setPage(0)"></search-bar>
+								<search-bar v-model="search_term"></search-bar>
 							</div>
-							<template v-if="preview_enabled">
-								<div :style="preview_layout_style">
-									<div :style="preview_list_column_style">
-										<ul id="view_backups_list" class="list" ref="backups_list">
-											<li v-for="backup in viewed_backups" :key="backup.id" :class="{selected: selected == backup}" @dblclick="open(backup)" @click="select(backup);">
-												<span :title="backup.id">{{ backup.name }}</span>
-												<div class="view_backups_info_field" :title="backup.date_long">{{ backup.date }}</div>
-												<div class="view_backups_info_field" :title="backup.date_long">{{ backup.time }}</div>
-												<div class="view_backups_info_field">{{ backup.size }}</div>
-											</li>
-										</ul>
-										<ol class="pagination_numbers" v-if="pages.length > 1">
-											<li v-for="number in pages" :class="{selected: page == number}" @click="setPage(number)">{{ number+1 }}</li>
-										</ol>
-									</div>
-									<div :style="preview_panel_style">
-										<div :style="preview_frame_style">
-											<canvas ref="preview_canvas" width="440" height="440" :style="preview_canvas_style"></canvas>
-											<div v-if="preview_status !== 'ready'" :style="preview_message_style">{{ preview_message }}</div>
-										</div>
-										<div v-if="selected" :style="preview_caption_style" :title="selected.id">{{ selected.name }}</div>
-									</div>
+							<div :style="preview_layout_style">
+								<div :style="preview_list_column_style">
+									<ul id="view_backups_list" class="list" :class="{paginated: pages.length > 1}" ref="backups_list">
+										<li v-for="backup in viewed_backups" :key="backup.id" :class="{selected: selected == backup}" @dblclick="open(backup)" @click="select(backup);">
+											<span :title="backup.name + ' — ' + backup.id">{{ backup.name }}</span>
+											<div class="view_backups_info_field" :title="backup.date_long">{{ backup.date }}</div>
+											<div class="view_backups_info_field" :title="backup.date_long">{{ backup.time }}</div>
+											<div class="view_backups_info_field">{{ backup.size }}</div>
+										</li>
+									</ul>
+									<ol ref="pages" class="pagination_numbers" v-if="pages.length > 1">
+										<li v-for="number in pages" :key="number" :class="{selected: page == number}" @click="setPage(number)">{{ number+1 }}</li>
+									</ol>
 								</div>
-							</template>
-							<template v-else>
-								<ul id="view_backups_list" class="list" ref="backups_list">
-									<li v-for="backup in viewed_backups" :key="backup.id" :class="{selected: selected == backup}" @dblclick="open(backup)" @click="select(backup);">
-										<span :title="backup.id">{{ backup.name }}</span>
-										<div class="view_backups_info_field" :title="backup.date_long">{{ backup.date }}</div>
-										<div class="view_backups_info_field" :title="backup.date_long">{{ backup.time }}</div>
-										<div class="view_backups_info_field">{{ backup.size }}</div>
-									</li>
-								</ul>
-								<ol class="pagination_numbers" v-if="pages.length > 1">
-									<li v-for="number in pages" :class="{selected: page == number}" @click="setPage(number)">{{ number+1 }}</li>
-								</ol>
-							</template>
+								<div v-if="preview_enabled" :style="preview_panel_style">
+									<div :style="preview_frame_style">
+										<canvas ref="preview_canvas" width="440" height="440" :style="preview_canvas_style"></canvas>
+										<div v-if="preview_status !== 'ready'" :style="preview_message_style">{{ preview_message }}</div>
+									</div>
+									<div v-if="selected" :style="preview_caption_style" :title="selected.id">{{ selected.name }}</div>
+								</div>
+							</div>
 						</div>
 					`
 				},
 				onButton(button) {
+					pending_names.length = 0;
 					preview_token++;
 					if (dialog.content_vue && typeof dialog.content_vue.releasePreview == 'function') {
 						dialog.content_vue.releasePreview();
@@ -1169,6 +1203,7 @@ BARS.defineActions(() => {
 					}
 				},
 				onConfirm() {
+					if (!selected) return false;
 					Blockbench.read([selected.path], {}, (files) => {
 						loadModelFile(files[0]);
 					})

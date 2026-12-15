@@ -2380,6 +2380,18 @@
 		margin-top: 8px;
 		margin-bottom: 8px;
 	}
+	ul#view_backups_list.paginated {
+		/* Reserve space for the search bar, list margins and the pager's own scrollbar. */
+		height: calc(100vh - 266px);
+	}
+	#view_backups ol.pagination_numbers {
+		overflow-x: auto;
+		justify-content: safe center;
+	}
+	#view_backups ol.pagination_numbers > li {
+		flex: none;
+		text-align: center;
+	}
 	ul#view_backups_list > li {
 		padding: 2px 6px;
 		cursor: pointer;
@@ -2400,7 +2412,11 @@
 		position: relative;
 	}
 	#view_backups_list span {
-		flex-grow: 1;
+		flex: 1 1 0;
+		min-width: 0;
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
 	}
 	#view_backups_list .view_backups_info_field {
 		color: var(--color-subtle_text);
