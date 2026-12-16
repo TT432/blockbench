@@ -732,11 +732,7 @@ const MacroRecorder = {
 		}
 		// 先全部解析、再统一落地：缺节点时前面已经改过的选区会让「跳过该步骤」变成半成品状态
 		if (missing.length) {
-			// 只列前几个名字（反馈#362）：全选录制的大模型一次能有几百个名字，
-			// 原样拼进一行会把面板刷成十几行滚动文本，反而看不出问题在哪
-			let preview = missing.slice(0, 6).join(', ');
-			if (missing.length > 6) preview += ` …(+${missing.length - 6})`;
-			this.pushLog(tl('message.macro.log_missing_nodes', [preview]));
+			this.pushLog(tl('message.macro.log_missing_nodes', [missing.join(', ')]));
 			return false;
 		}
 		// 直接跑底层实现：`unselect_all` / `delete` 这类动作的界面条件会被残留对话框挡住
@@ -1495,7 +1491,7 @@ Interface.definePanels(() => {
 					<p class="macro_hint" v-else>{{ t('macro.empty_hint') }}</p>
 					<p class="macro_hint">{{ t('macro.path_hint') }}</p>
 					<ul class="macro_log" v-if="recorder.log.length">
-						<li v-for="(line, index) in recorder.log.slice(-6)" :key="index">{{ line }}</li>
+						<li v-for="(line, index) in recorder.log" :key="index">{{ line }}</li>
 					</ul>
 				</div>
 			`,

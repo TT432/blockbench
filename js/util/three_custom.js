@@ -209,7 +209,7 @@ THREE.GridHelper = class GridHelper extends THREE.LineSegments {
 	constructor( size, divisions, material ) {
 
 		size = size || 10;
-		divisions = Math.clamp(divisions || 10, 1, 40_000);
+		divisions = Number.isFinite(divisions) ? Math.max(1, divisions || 10) : 10;
 
 		const step = size / divisions;
 		const halfSize = size / 2;

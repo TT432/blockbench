@@ -365,7 +365,6 @@ export class Menu implements Deletable {
 		function populateList(list: MenuItem[], menu_node: HTMLUListElement, searchable?: boolean) {
 			
 			if (searchable) {
-				let display_limit = 256;
 				let input = Interface.createElement('input', {type: 'text', placeholder: tl('generic.search'), inputmode: 'search'}) as HTMLInputElement;
 				let search_button = Interface.createElement('div', {}, Blockbench.getIconNode('search'));
 				let search_bar = Interface.createElement('li', {class: 'menu_search_bar'}, [input, search_button]);
@@ -394,9 +393,7 @@ export class Menu implements Deletable {
 					object_list.forEach(item => {
 						item.node.remove();
 					})
-					let count = 0;
 					for (let item of object_list) {
-						if (count > display_limit) break;
 						if (
 							typeof item.object == 'string' ||
 							item.object.always_show ||
@@ -405,7 +402,6 @@ export class Menu implements Deletable {
 							(item.description && item.description.toUpperCase().includes(search_term))
 						) {
 							menu_node.append(item.node);
-							count++;
 						}
 					}
 				}

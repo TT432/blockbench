@@ -148,7 +148,7 @@ declare class BBAnimation extends AnimationItem {
 	 */
 	select(): this | undefined
 	/**
-	 * Sets the length of the animation, clamped between the latest keyframe time and 10000.
+	 * Sets the length of the animation, at least as long as the latest keyframe time.
 	 */
 	setLength(length?: number): void
 	/**

@@ -355,15 +355,6 @@ export const COMMUNITY_FEATURES: CommunityFeature[] = [
 		toggle: 'community_selection_tool_block_mode',
 	},
 	{
-		id: 'paint_uv_display_cap',
-		name: '大选择集暂停 UV 显示',
-		area: '绘画模式',
-		kind: '新增',
-		entry: '自动生效（选中元素超过 250 个时）',
-		summary: '选中元素过多时暂停绘制它们的 UV 框，界面不再卡死，同时在 UV 编辑器给出提示。',
-		toggle: '设置 → 社区版功能 → 绘画 → 大选择集暂停 UV 显示',
-	},
-	{
 		id: 'create_texture_keep_uv_size',
 		name: '创建贴图：保留当前 UV 大小',
 		area: '绘画模式',
@@ -554,15 +545,6 @@ export const COMMUNITY_FEATURES: CommunityFeature[] = [
 		summary: '直接删除被点击的关键帧，删错了可撤销。',
 		compare: '原版 Shift 点击不删除关键帧。',
 		toggle: '设置 → 社区版功能 → 时间轴 → Shift+点击删除关键帧（默认关）',
-	},
-	{
-		id: 'keyframe_density_culling',
-		name: '关键帧密度剔除',
-		area: '动画模式',
-		kind: '新增',
-		entry: '时间轴 缩小到关键帧标记互相重叠时自动生效',
-		summary: '缩小时均匀跳过会重叠的关键帧标记，关键帧很多的动画滚动与缩放更流畅。',
-		toggle: '设置 → 社区版功能 → 时间轴 → 关键帧密度剔除',
 	},
 	{
 		id: 'ruler_step_candidates',

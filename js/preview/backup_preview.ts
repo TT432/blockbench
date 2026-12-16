@@ -9,7 +9,6 @@ interface BackupPreviewScene {
 	radius: number
 	forward_direction: string
 }
-const BACKUP_PREVIEW_MAX_FACES = 20000;
 
 function backupPreviewVector(value: any, fallback: number[]): number[] {
 	if (!Array.isArray(value) || value.length < 3) return fallback.slice();
@@ -134,7 +133,7 @@ export function collectBackupPreviewScene(model: any): BackupPreviewScene | null
 	let faces: BackupPreviewFace[] = [];
 
 	function addFace(points: THREE.Vector3[], color: [number, number, number]) {
-		if (points.length < 3 || faces.length >= BACKUP_PREVIEW_MAX_FACES) return;
+		if (points.length < 3) return;
 		faces.push({points, normal: backupPreviewFaceNormal(points), color});
 	}
 	function addCube(element: any, world: THREE.Matrix4, color: [number, number, number]) {

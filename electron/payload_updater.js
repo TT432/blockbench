@@ -29,8 +29,9 @@ import zlib from 'node:zlib'
  * 4 — 自动化实例改为主进程后台呈现（showInactive + 屏外 + opacity 0 + skipTaskbar），
  *     由主进程读环境变量决定窗口呈现方式，旧主程序只有 show()/maximize()，
  *     无法保证自动化实例不抢前台（见 docs/sop/automation-instance.md）。
+ * 5 — 版本列表传递完整发布说明，旧主进程会在 IPC 返回前截断正文。
  */
-export const MAIN_VERSION = 4;
+export const MAIN_VERSION = 5;
 
 export const DEFAULT_MANIFEST_URL = 'https://github.com/TT432/blockbench/releases/latest/download/update.json';
 export const RELEASES_PAGE_URL = 'https://github.com/TT432/blockbench/releases/latest';
@@ -596,7 +597,7 @@ export async function listRemoteVersions(force = false) {
 	if (!force) {
 		try {
 			const cached = JSON.parse(fs.readFileSync(versionsCachePath(), 'utf-8'));
-			if (cached && Array.isArray(cached.versions) && Date.now() - cached.time < VERSIONS_CACHE_TTL) {
+			if (cached?.full_notes && Array.isArray(cached.versions) && Date.now() - cached.time < VERSIONS_CACHE_TTL) {
 				remote_versions = cached;
 				return cached.versions;
 			}
@@ -618,13 +619,13 @@ export async function listRemoteVersions(force = false) {
 				version,
 				date: release.published_at || release.created_at || '',
 				size: (assets.find(a => a.name === 'payload-' + version + '.zip') || {}).size || 0,
-				notes: typeof release.body == 'string' ? release.body.slice(0, 4000) : ''
+				notes: typeof release.body == 'string' ? release.body : ''
 			});
 		}
 		if (list.length < 100) break;
 	}
 	versions.sort((a, b) => compareVersions(b.version, a.version));
-	remote_versions = { time: Date.now(), versions };
+	remote_versions = { time: Date.now(), full_notes: true, versions };
 	try {
 		fs.mkdirSync(payloadRoot(), { recursive: true });
 		writeJSONAtomic(versionsCachePath(), remote_versions);

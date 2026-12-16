@@ -3,7 +3,7 @@ export const ActionControl = {
 	set open(state) {ActionControl.vue._data.open = !!state},
 	type: 'action_selector',
 	recently_used: [],
-	max_length: 32,
+	max_length: Infinity, // Legacy plugin API; search results are no longer truncated.
 	max_recently_used: 8,
 	select(input) {
 		ActionControl.open = true;
@@ -190,7 +190,7 @@ BARS.defineActions(function() {
 		},
 		methods: {
 			updateSearch() {
-				var list = this._data.list.empty();
+				let list = [];
 				var type = this.search_type.toLowerCase();
 				var search_input = this._data.search_input.toLowerCase()
 				search_input = search_input.replace(type+':', '').trim();
@@ -212,7 +212,7 @@ BARS.defineActions(function() {
 				}
 				if (!type) {
 					let recently_used = ActionControl.recently_used.map(id => BarItems[id]).filter(v => v);
-					let all_items = recently_used.concat(Keybinds.actions);
+					let all_items = new Set(recently_used.concat(Keybinds.actions));
 					for (let item of all_items) {
 						if (
 							search_input.length == 0 ||
@@ -220,25 +220,21 @@ BARS.defineActions(function() {
 							item.id.toLowerCase().includes(search_input)
 						) {
 							if ((item instanceof Action || item instanceof BarSelect) && Condition(item.condition) && !item.linked_setting) {
-								list.safePush(item)
-								if (list.length > ActionControl.max_length) break;
+								list.push(item)
 							}
 						}
 					}
 				}
 				if (!type || type == 'settings' || type == 'setting') {
-					if (list.length <= ActionControl.max_length) {
-						for (let key in settings) {
-							let setting = settings[key];
-							if (
-								search_input.length == 0 ||
-								setting.name.toLowerCase().includes(search_input) ||
-								key.toLowerCase().includes(search_input)
-							) {
-								if (Condition(setting.condition)) {
-									list.push(setting)
-									if (list.length > ActionControl.max_length) break;
-								}
+					for (let key in settings) {
+						let setting = settings[key];
+						if (
+							search_input.length == 0 ||
+							setting.name.toLowerCase().includes(search_input) ||
+							key.toLowerCase().includes(search_input)
+						) {
+							if (Condition(setting.condition)) {
+								list.push(setting)
 							}
 						}
 					}
@@ -270,7 +266,6 @@ BARS.defineActions(function() {
 									keybind_label: StartScreen.vue.getDate(project),
 									type: 'recent_project'
 								})
-								if (list.length > ActionControl.max_length) break;
 							}
 						}
 					}
@@ -290,7 +285,6 @@ BARS.defineActions(function() {
 								uuid: project.uuid,
 								type: 'project_tab'
 							})
-							if (list.length > ActionControl.max_length) break;
 						}
 					}
 				}
@@ -313,7 +307,6 @@ BARS.defineActions(function() {
 								uuid: profile.uuid,
 								type: 'profile'
 							})
-							if (list.length > ActionControl.max_length) break;
 						}
 					}
 				}
@@ -340,7 +333,6 @@ BARS.defineActions(function() {
 								uuid: plugin.uuid,
 								type: 'plugin'
 							})
-							if (list.length > ActionControl.max_length) break;
 						}
 					}
 				}
@@ -363,10 +355,10 @@ BARS.defineActions(function() {
 									Preview.selected.loadAnglePreset(angle.preset);
 								}
 							})
-							if (list.length > ActionControl.max_length) break;
 						}
 					}
 				}
+				this._data.list = list;
 				this._data.length = list.length;
 				if (this._data.index < 0) {
 					this._data.index = 0;

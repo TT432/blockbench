@@ -30,8 +30,8 @@ export const Validator = {
 					if (this.wildcard_trigger || check.update_triggers.includes(trigger) || this.accumulated_triggers.find(t => check.update_triggers.includes(t))) {
 						check.update();
 					}
-					Validator.warnings.push(...check.warnings);
-					Validator.errors.push(...check.errors);
+					for (let warning of check.warnings) Validator.warnings.push(warning);
+					for (let error of check.errors) Validator.errors.push(error);
 
 				} catch (error) {
 					console.error(error);
@@ -118,9 +118,6 @@ export class ValidatorCheck {
 		this.warnings.empty();
 		try {
 			this.run();
-			if (this.errors.length > 100) this.errors.splice(100);
-			if (this.warnings.length > 100) this.warnings.splice(100);
-
 		} catch (error) {
 			console.error(error);
 		}
@@ -140,8 +137,8 @@ export class ValidatorCheck {
 			Validator.errors.empty();
 
 			Validator.checks.forEach(check => {
-				Validator.warnings.push(...check.warnings);
-				Validator.errors.push(...check.errors);
+				for (let warning of check.warnings) Validator.warnings.push(warning);
+				for (let error of check.errors) Validator.errors.push(error);
 			})
 		}, 40)
 	}

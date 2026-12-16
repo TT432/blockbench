@@ -176,14 +176,12 @@ export class GeneralAnimator {
 			offset = el.offsetTop;
 			row_height = el.clientHeight;
 		} else {
-			// 反馈#174：时间轴纵向虚拟化后，视口外的行没有 DOM。按数据计算目标
-			// 行偏移，先直接滚过去让该行进入渲染窗口，下一帧再按真实元素校正。
+			// 面板刚重建时 DOM 可能还未就绪，先按行数据定位。
 			let pos = Timeline.getAnimatorRowOffset(this);
 			if (!pos) return;
 			offset = pos.offset;
 			row_height = pos.height;
 			timeline.scrollTop = Math.max(0, offset - (timeline.clientHeight - row_height) / 2);
-			// scroll 事件在下一帧前派发，等它更新 scroll_top/虚拟窗口后再按元素精确定位
 			if (retry) requestAnimationFrame(() => Vue.nextTick(() => this.scrollTo(false)));
 			return;
 		}
@@ -1181,8 +1179,8 @@ export class EffectAnimator extends GeneralAnimator {
 }
 EffectAnimator.prototype.type = 'effect';
 EffectAnimator.prototype.channels = {
-	particle: { name: tl('timeline.particle'), mutable: true, max_data_points: 1000 },
-	sound: { name: tl('timeline.sound'), mutable: true, max_data_points: 1000 },
+	particle: { name: tl('timeline.particle'), mutable: true, max_data_points: Infinity },
+	sound: { name: tl('timeline.sound'), mutable: true, max_data_points: Infinity },
 	timeline: { name: tl('timeline.timeline'), mutable: true, max_data_points: 1 },
 }
 

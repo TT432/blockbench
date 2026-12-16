@@ -123,7 +123,8 @@ function getAffectedAnimations(uuids: string[]): BBAnimation[] {
 function copyAnimations(plans: CopyPlan[], affected_animations: BBAnimation[], offset_frames: number): number {
 	let renamed_molang = 0;
 	for (let animation of affected_animations) {
-		let fps = Math.clamp(animation.snapping || Number(settings.animation_snap.value) || 24, 1, 120);
+		let fps = animation.snapping || Number(settings.animation_snap.value) || 24;
+		fps = Number.isFinite(fps) ? Math.max(1, fps) : 24;
 		for (let plan of plans) {
 			let shift = offset_frames ? (plan.index * offset_frames) / fps : 0;
 			for (let pair of plan.pairs) {
@@ -155,8 +156,9 @@ function copyAnimations(plans: CopyPlan[], affected_animations: BBAnimation[], o
 export function batchDuplicateSelection(count: number, offset_frames: number) {
 	let roots = getSelectionRoots();
 	if (!roots.length) return;
-	count = Math.clamp(Math.round(count) || 1, 1, 100);
+	count = Math.max(1, Math.round(count) || 1);
 	offset_frames = Math.round(offset_frames) || 0;
+	if (!Number.isSafeInteger(count) || !Number.isSafeInteger(offset_frames)) return;
 	// 受影响的动画在改结构前按源 uuid 采好，Undo 快照要带上它们
 	let source_uuids: string[] = [];
 	roots.forEach(root => forEachNode(root, node => source_uuids.push(node.uuid)));
@@ -238,8 +240,8 @@ function showBatchDuplicateDialog() {
 		width: 420,
 		lines: [tl('dialog.batch_duplicate.hint', [roots.length, sample, sample_next])],
 		form: {
-			count: {label: 'dialog.batch_duplicate.count', type: 'number', value: 1, min: 1, max: 100, step: 1},
-			offset: {label: 'dialog.batch_duplicate.offset', type: 'number', value: 0, min: -1000, max: 1000, step: 1},
+			count: {label: 'dialog.batch_duplicate.count', type: 'number', value: 1, min: 1, step: 1},
+			offset: {label: 'dialog.batch_duplicate.offset', type: 'number', value: 0, step: 1},
 		},
 		onConfirm(result) {
 			if (!result) return;

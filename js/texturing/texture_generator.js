@@ -137,7 +137,6 @@ export const TextureGenerator = {
 					dimensions: 2,
 					value: remembered.resolution_vec.slice(),
 					min: 1,
-					max: 2048
 				},
 				color: {
 					label: 'data.color',

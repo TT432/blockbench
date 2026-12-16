@@ -15,7 +15,6 @@ let advanced_screenshot_debounce;
 export const ScreencamGIFFormats = {
 	gif: {
 		name: 'dialog.create_gif.format.gif',
-		interval: v => Math.max(Math.round(v.interval / 10) * 10, 20),
 		async process(vars, options) {
 			vars.gif = GIFEnc.GIFEncoder()
 			if (!options.silent) {
@@ -56,7 +55,10 @@ export const ScreencamGIFFormats = {
 						prio_color_accuracy
 					});
 				}
-				let frame_options = { palette, delay: vars.interval, transparent: vars.has_transparency };
+				// GIF stores centiseconds. Quantize adjacent timestamps, not the capture interval.
+				let ticks = vars.interval / 10;
+				let delay = Math.max(1, Math.round((i + 1) * ticks) - Math.round(i * ticks)) * 10;
+				let frame_options = { palette, delay, transparent: vars.has_transparency };
 				if (transparent_index !== null) frame_options.transparentIndex = transparent_index;
 				vars.gif.writeFrame(index, canvas.width, canvas.height, frame_options);
 				i++;
@@ -78,13 +80,16 @@ export const ScreencamGIFFormats = {
 	},
 	apng: {
 		name: 'APNG',
-		interval: v => Math.max(Math.round(v.interval / 10) * 10, 20),
 		async process(vars, options) {
 			let [canvas] = createEmptyCanvas(vars.canvas_width, vars.canvas_height);
 			vars.apng_encoder = new APNGencoder(canvas);
 			
 			vars.apng_encoder.setRepeat(0);
-			vars.apng_encoder.setDelay(Math.round(vars.interval / 10));    // 1/100 sec
+			// APNG stores a pair of unsigned 16-bit values in seconds, not just centiseconds.
+			let fps = 1000 / vars.interval;
+			let numerator = Math.max(1, Math.floor(0xffff / Math.max(1, fps)));
+			vars.apng_encoder.delay_num = numerator;
+			vars.apng_encoder.delay_den = Math.clamp(Math.round(numerator * fps), 1, 0xffff);
 			vars.apng_encoder.setDispose((vars.background_image || options.background) ? 0 : 1);
 			vars.apng_encoder.setBlend(1);
 			
@@ -148,7 +153,7 @@ export const Screencam = {
 				turntable: 'dialog.create_gif.length_mode.turntable',
 			}},
 			length: 	{label: 'dialog.create_gif.length', type: 'number', value: 5, min: 0.1, step: 0.25, condition: (form) => ['seconds', 'frames'].includes(form.length_mode)},
-			fps: 		{label: 'dialog.create_gif.fps', type: 'number', value: 20, min: 0.5, max: 120},
+			fps: 		{label: 'dialog.create_gif.fps', type: 'number', value: 20, min: 0.5},
 			resolution: {type: 'vector', label: 'dialog.advanced_screenshot.resolution', dimensions: 2, linked_ratio: false, value: [500, 500], toggle_enabled: true, toggle_default: false},
 			zoom: 		{type: 'number', label: 'dialog.advanced_screenshot.zoom', value: 42, toggle_enabled: true, toggle_default: false},
 			'_2': '_',
@@ -497,7 +502,7 @@ export const Screencam = {
 			cb,
 			preview: Preview.selected,
 			animation: Animation.selected,
-			interval: options.fps ? (1000/options.fps) : 100,
+			interval: Number.isFinite(options.fps) && options.fps > 0 ? 1000 / options.fps : 100,
 			frames: 0,
 			frame_canvases: [],
 			recording: false,
@@ -528,9 +533,15 @@ export const Screencam = {
 				case 'animation': return Timeline.time / (vars.animation.length-(vars.interval/1000)); break;
 			}
 		}
+		function getCanvasSize() {
+			let {preview, crop} = vars;
+			return [
+				Math.max(24, Math.round((preview.width - crop.left - crop.right) * window.devicePixelRatio)),
+				Math.max(24, Math.round((preview.height - crop.top - crop.bottom) * window.devicePixelRatio))
+			];
+		}
 		function startRecording() {
-			vars.canvas_width = Math.round(Math.clamp((vars.preview.width - vars.crop.left - vars.crop.right) * window.devicePixelRatio, 24, 4000));
-			vars.canvas_height = Math.round(Math.clamp((vars.preview.height - vars.crop.top - vars.crop.bottom) * window.devicePixelRatio, 24, 4000));
+			[vars.canvas_width, vars.canvas_height] = getCanvasSize();
 	
 			if (options.turnspeed) {
 				vars.preview.controls.autoRotate = true;
@@ -707,8 +718,7 @@ export const Screencam = {
 			vars.frame.style.left = vars.crop.left + 'px';
 			vars.frame.style.right = vars.crop.right + 'px';
 			vars.frame.style.bottom = vars.crop.bottom + 'px';
-			vars.frame_label.textContent = Math.round(Math.clamp((vars.preview.width - vars.crop.left - vars.crop.right) * window.devicePixelRatio, 24, 4000))
-							+ ' x ' + Math.round(Math.clamp((vars.preview.height - vars.crop.top - vars.crop.bottom) * window.devicePixelRatio, 24, 4000))
+			vars.frame_label.textContent = getCanvasSize().join(' x ');
 		}
 
 		// Setup recording UI

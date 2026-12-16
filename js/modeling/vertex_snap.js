@@ -14,9 +14,6 @@ const FEATURE_EDGE_CACHE_SIZE = 512;	// 特征棱缓存的最大元素数，超�
 const FEATURE_EDGE_CACHE_BUDGET = 65536;	// 缓存内棱数总预算（约 3MB），超出同样按插入顺序淘汰
 const INTERSECTION_MAX_POINTS = 256;	// 单元素追加的交点上限
 const INTERSECTION_MAX_RAYS = 8192;		// 单次调用的射线上限（线段正反两向各计一条）
-// 反馈#327：单元素最多追加多少个像素网格交叉点。像素网格每面 (uv 像素数+1)^2 个交点，
-// 正常 16×16 的面约 289 个；纹理很大或 UV 跨很多格时数量会爆炸，超过上限整体跳过。
-const PIXEL_GRID_MAX_POINTS = 4096;
 
 // 反馈#323：旋转模式的「对齐」与「自动缩放至顶点」记住上次使用的值，下次捕捉后面板按上次预选。
 // 只是界面记忆、不是工程数据，因此写 localStorage 而不进设置项/工程文件。忽略轴不记忆（保持每次默认全不忽略）。
@@ -770,7 +767,6 @@ export const Vertexsnap = {
 	 * 反馈#327：「像素网格交叉点」候选——把像素网格显示的交叉点也加进捕捉点。
 	 * 口径与像素网格显示完全一致（Cube 的 preview_controller.getPixelGridGeometry），
 	 * 生成的是模型空间坐标，这里减去 origin 转成 mesh 局部坐标（与 geometry 顶点同一坐标系）。
-	 * 交点可能很多（每面 (uv 像素数+1)^2），单元素超过 PIXEL_GRID_MAX_POINTS 时整体跳过。
 	 */
 	addPixelGridVertices(element, vectors) {
 		if (typeof settings == 'undefined' || !settings.community_vertex_snap_pixel_grid?.value) return;
@@ -780,7 +776,7 @@ export const Vertexsnap = {
 		if (typeof controller?.getPixelGridGeometry !== 'function') return;
 		let grid = controller.getPixelGridGeometry(element);
 		let points = grid.intersections;
-		if (!points.length || points.length / 3 > PIXEL_GRID_MAX_POINTS) return;
+		if (!points.length) return;
 
 		let origin = element.origin;
 		let seen = new Set();

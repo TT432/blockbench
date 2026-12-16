@@ -941,7 +941,7 @@ BARS.defineActions(function() {
 		click: function (e) {
 			Undo.initEdit({keyframes: Timeline.selected})
 			Timeline.selected.forEach((kf) => {
-				kf.time = Timeline.snapTime(limitNumber(kf.time - Timeline.getStep(), 0, 1e4))
+				kf.time = Timeline.snapTime(kf.time - Timeline.getStep())
 			})
 			Animator.preview()
 			BarItems.slider_keyframe_time.update()
@@ -956,7 +956,7 @@ BARS.defineActions(function() {
 		click: function (e) {
 			Undo.initEdit({keyframes: Timeline.selected})
 			Timeline.selected.forEach((kf) => {
-				kf.time = Timeline.snapTime(limitNumber(kf.time + Timeline.getStep(), 0, 1e4))
+				kf.time = Timeline.snapTime(kf.time + Timeline.getStep())
 			})
 			Animation.selected.setLength();
 			Animator.preview()
@@ -1082,7 +1082,7 @@ BARS.defineActions(function() {
 		},
 		change: function(modify) {
 			Timeline.selected.forEach((kf) => {
-				kf.time = Timeline.snapTime(limitNumber(modify(kf.time), 0, 1e4))
+				kf.time = Timeline.snapTime(modify(kf.time))
 			})
 			Animator.preview()
 			if (Timeline.vue) Timeline.vue.$forceUpdate();

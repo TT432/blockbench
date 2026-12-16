@@ -374,20 +374,7 @@ function importModelFrames(form, model, source_textures) {
 		return;
 	}
 	let frame_count = Math.max(1, Math.floor(form.frame_limit) || 1);
-	// 反馈#123：帧数异常大时先确认，避免误操作一次创建上千个帧组
-	if (frame_count > 200 && !form._frames_confirmed) {
-		Blockbench.showMessageBox({
-			title: tl('dialog.sequence_frames.title'),
-			message: tl('message.sequence_frames.too_many_frames', [frame_count]),
-			icon: 'warning',
-			buttons: ['dialog.confirm', 'dialog.cancel'],
-		}, button => {
-			if (button === 0) {
-				importModelFrames(Object.assign({}, form, {_frames_confirmed: true}), model, source_textures);
-			}
-		});
-		return;
-	}
+	if (!Number.isSafeInteger(frame_count)) return;
 	let base_name = (form.group_name || '').trim() || 'frames';
 	let copy_first = form.uv_mode != 'blank';
 

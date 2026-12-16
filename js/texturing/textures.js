@@ -1789,7 +1789,6 @@ export class Texture {
 					condition: () => Format.animated_textures,
 					value: this.frameCount || 1,
 					min: 1,
-					max: 2048,
 					step: 1,
 				},
 				fill: {label: 'dialog.resize_texture.fill', type: 'select', condition: form => form.mode == 'crop', default: 'transparent', options: {

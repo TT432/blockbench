@@ -2255,7 +2255,7 @@ export const ViewOptionsDialog = new ConfigDialog('preview_view_options', {
 		grids: { label: 'settings.grids', type: 'checkbox', style: 'toggle_switch' },
 		ground_plane: { label: 'settings.ground_plane', type: 'checkbox', style: 'toggle_switch' },
 		// 反馈#341：把「接地层大小」搬进预览选项，接地层打开时当场可调（设置窗口里的条目保留）
-		ground_plane_size: { label: 'settings.ground_plane_size', type: 'number', min: 1, max: 8192, step: 1, condition: result => result.ground_plane !== false },
+		ground_plane_size: { label: 'settings.ground_plane_size', type: 'number', min: 1, step: 1, condition: result => result.ground_plane !== false },
 		pixel_grid: { label: 'settings.pixel_grid', condition: () => !Modes.paint, type: 'checkbox', style: 'toggle_switch' },
 		painting_grid: { label: 'settings.painting_grid', condition: () => Modes.paint, type: 'checkbox', style: 'toggle_switch' },
 		show_element_markers: { label: 'dialog.preview_options.show_element_markers', type: 'checkbox', style: 'toggle_switch', value: true, description: 'dialog.preview_options.show_element_markers.desc' },

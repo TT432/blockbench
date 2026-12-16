@@ -2836,13 +2836,14 @@ BARS.defineActions(function() {
 		settings: {
 			default: 100,
 			min: 0,
-			max: 10000
 		},
 		get: function() {
 			return AnimationController.playback_speed;
 		},
 		change: function(modify) {
-			AnimationController.playback_speed = limitNumber(modify(AnimationController.playback_speed), 0, 10000);
+			let speed = modify(AnimationController.playback_speed);
+			if (!Number.isFinite(speed)) return;
+			AnimationController.playback_speed = Math.max(0, speed);
 			Panels.animation_controllers.inside_vue.playback_speed = AnimationController.playback_speed;
 		},
 		getInterval: (e) => {

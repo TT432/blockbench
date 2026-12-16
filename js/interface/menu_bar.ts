@@ -147,7 +147,6 @@ export const MenuBar = {
 					var arr = []
 					let redact = settings.streamer_mode.value;
 					for (let p of recent_projects) {
-						if (arr.length > 12) break;
 						arr.push({
 							name: redact ? `[${tl('generic.redacted')}]` : p.name,
 							path: p.path,
@@ -157,16 +156,6 @@ export const MenuBar = {
 								Blockbench.read([p.path], {}, files => {
 									loadModelFile(files[0]);
 								})
-							}
-						})
-					}
-					if (recent_projects.length > 12) {
-						arr.push('_', {
-							name: 'menu.file.recent.more',
-							icon: 'read_more',
-							always_show: true,
-							click(c, event) {
-								ActionControl.select('recent: ');
 							}
 						})
 					}
@@ -653,7 +642,7 @@ export const MenuBar = {
 						let error_messages = window.ErrorLog.map((error) => {
 							return `${error.message}\n - In .${error.file.split(location.origin).join('')} : ${error.line}`;
 						})
-						let lines = error_messages.slice(0, 64).map((message) => {
+						let lines = error_messages.map((message) => {
 							return Interface.createElement('p', {style: 'word-break: break-word;'}, message);
 						})
 						new Dialog({
@@ -665,7 +654,7 @@ export const MenuBar = {
 							cancelIndex: 1,
 							onButton(index) {
 								if (index == 0) {
-									Clipbench.setText(error_messages.slice(0, 256).join('\n'));
+									Clipbench.setText(error_messages.join('\n'));
 								}
 							}
 						}).show();

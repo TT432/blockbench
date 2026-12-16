@@ -230,11 +230,8 @@ export const Animator = {
 		let step = Timeline.getStep();
 		let max_time = Math.max(Timeline.time, animation.getMaxLength());
 		if (!max_time) max_time = 1;
-		let start_time = 0;
-		if (max_time > 20) {
-			start_time = Math.clamp(currentTime - 8, 0, Infinity);
-			max_time = Math.min(max_time, currentTime + 8);
-		}
+		let last_frame = Math.ceil(max_time / step);
+		if (!Number.isSafeInteger(last_frame)) return;
 		let geometry = new THREE.BufferGeometry();
 		let bone_stack = [];
 		let iterate = g => {
@@ -280,9 +277,8 @@ export const Animator = {
 		let point_positions = [];
 		let keyframe_positions = []
 		let keyframeUUIDs = []
-		let i = 0;
-		for (var time = start_time; time <= max_time; time += step) {
-			displayTime(time);
+		for (let i = 0; i <= last_frame; i++) {
+			displayTime(Math.min(i * step, max_time));
 			let position = (target instanceof OutlinerNode && target.children)
 						 ? THREE.fastWorldPosition(target.mesh, new THREE.Vector3())
 						 : target.getWorldCenter(true);
@@ -296,7 +292,6 @@ export const Animator = {
 			} else {
 				point_positions.push(...position);
 			}
-			i++;
 		}
 		geometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(line_positions), 3));
 		
@@ -924,14 +919,18 @@ Animator.resolveParticleTexturePath = function(file_path, texture_path) {
 Animator.placeholder_particle_textures = {};
 Animator.getPlaceholderParticleTexture = function(config) {
 	let size = config.particle_texture_size || [16, 16];
-	let width = Math.max(1, Math.min(4096, Math.round(Number(size[0]) || 16)));
-	let height = Math.max(1, Math.min(4096, Math.round(Number(size[1]) || 16)));
+	let [width, height] = [size[0], size[1]].map(value => {
+		let dimension = Number(value);
+		return Number.isFinite(dimension) ? Math.max(1, Math.round(dimension || 16)) : 16;
+	});
 	let key = width + 'x' + height;
 	if (Animator.placeholder_particle_textures[key]) return Animator.placeholder_particle_textures[key];
 	let canvas = document.createElement('canvas');
 	canvas.width = width;
 	canvas.height = height;
+	if (canvas.width !== width || canvas.height !== height) return;
 	let context = canvas.getContext('2d');
+	if (!context) return;
 	let cell = Math.max(1, Math.round(Math.min(width, height) / 4));
 	for (let x = 0; x < width; x += cell) {
 		for (let y = 0; y < height; y += cell) {
@@ -940,6 +939,7 @@ Animator.getPlaceholderParticleTexture = function(config) {
 		}
 	}
 	let url = canvas.toDataURL();
+	if (url === 'data:,') return;
 	Animator.placeholder_particle_textures[key] = url;
 	return url;
 };

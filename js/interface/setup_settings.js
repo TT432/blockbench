@@ -139,10 +139,10 @@ function setupSettings() {
 			model.material.needsUpdate = true;
 		}
 	}});
-	new Setting('fps_limit',						{category: 'preview', value: 144, min: 10, max: 1024, type: 'number'});
+	new Setting('fps_limit',						{category: 'preview', value: 144, min: 10, type: 'number'});
 	new Setting('background_rendering', 			{category: 'preview', value: true});
 	new Setting('flipbook_textures_in_animation',	{category: 'preview', value: true});
-	new Setting('particle_tick_rate',				{category: 'preview', value: 30, type: 'number', min: 1, max: 1000, onChange() {
+	new Setting('particle_tick_rate',				{category: 'preview', value: 30, type: 'number', min: 1, onChange() {
 		WinterskyScene.global_options.tick_rate = this.value;
 	}});
 	new Setting('volume', 							{category: 'preview', value: 80, min: 0, max: 200, type: 'number'});
@@ -263,7 +263,7 @@ function setupSettings() {
 	new Setting('ground_plane',			{category: 'grid', value: false, onChange() {
 		Canvas.ground_plane.visible = this.value;
 	}});
-	new Setting('ground_plane_size',	{category: 'grid', type: 'number', value: 256, min: 1, max: 8192, onChange() {
+	new Setting('ground_plane_size',	{category: 'grid', type: 'number', value: 256, min: 1, onChange() {
 		Canvas.buildGroundPlane?.();
 	}});
 	new Setting('ground_plane_double_side',{category: 'grid', value: false, onChange() {
@@ -315,7 +315,7 @@ function setupSettings() {
 	new Setting('dialog_save_codec',		{category: 'dialogs', value: true, name: tl('message.save_codec_selector.title'), description: tl('settings.dialog.desc', [tl('message.save_codec_selector.title')])});
 	
 	//Application
-	new Setting('recent_projects', {category: 'application', value: 32, max: 256, min: 0, type: 'number', condition: isApp});
+	new Setting('recent_projects', {category: 'application', value: 32, min: 0, type: 'number', condition: isApp});
 	new Setting('backup_interval', {category: 'application', value: 10, type: 'number', min: 0, condition: isApp});
 	new Setting('backup_retain', {category: 'application', value: 30, type: 'number', min: 0, condition: isApp});
 	new Setting('automatic_plugin_updates', {category: 'application', value: true, condition: isApp});
@@ -347,7 +347,7 @@ function setupSettings() {
 		tris: tl('settings.obj_face_export_mode.tris'),
 		quads: tl('settings.obj_face_export_mode.quads'),
 	}});
-	new Setting('animation_sample_rate',{category: 'export', value: 24, type: 'number', min: 1, max: 640});
+	new Setting('animation_sample_rate',{category: 'export', value: 24, type: 'number', min: 1});
 	new Setting('model_export_scale',	{category: 'export', value: 16, type: 'number', min: 0.0001, max: 4096});
 	new Setting('sketchfab_token', 		{category: 'export', value: '', type: 'password'});
 	new Setting('credit', 				{category: 'export', value: 'Made with Blockbench', type: 'text'});
@@ -381,9 +381,6 @@ function setupSettings() {
 	// ctrl+点击关键帧循环切换插值类型 / shift+点击删除关键帧（纯点击生效，不抢占拖拽）
 	new Setting('community_keyframe_ctrl_click_interpolation', {category: 'community', value: false, group: 'community_group_timeline'});
 	new Setting('community_keyframe_shift_click_delete', {category: 'community', value: false, group: 'community_group_timeline'});
-	new Setting('community_keyframe_density_culling', {category: 'community', value: false, group: 'community_group_timeline', onChange() {
-		if (typeof Timeline !== 'undefined' && Timeline.vue) Timeline.vue.$forceUpdate();
-	}});
 	new Setting('community_ruler_step_candidates', {category: 'community', value: false, group: 'community_group_timeline', onChange() {
 		if (typeof Animator !== 'undefined' && Animator.open && typeof Timeline !== 'undefined' && Timeline.vue) Timeline.vue.updateTimecodes();
 	}});
@@ -419,10 +416,6 @@ function setupSettings() {
 		if (typeof BARS !== 'undefined') BARS.updateConditions();
 	}});
 	new Setting('community_mirror_paint_block_matching', {category: 'community', value: false, group: 'community_group_paint'});
-	// 反馈#163：超大选择集暂停 UV 显示的上限开关（关闭后始终显示全部 UV，大选择集可能卡顿）
-	new Setting('community_paint_uv_display_cap', {category: 'community', value: false, group: 'community_group_paint', onChange() {
-		if (typeof UVEditor !== 'undefined' && UVEditor.vue) UVEditor.vue.$forceUpdate();
-	}});
 
 	// 反馈#328：笔刷直径的调整方式只保留一种，由下拉框选择（原来两条独立开关可同时开启）。
 	// - alt_drag：Alt + 右键拖动（反馈#230，原「Alt + 右键拖动笔刷直径」）

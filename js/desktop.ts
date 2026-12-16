@@ -172,7 +172,7 @@ export type RecentProjectData = {
 	animation_names?: {path: string, key: string, name: string}[]
 }
 export function updateRecentProjects() {
-	recent_projects.splice(Math.clamp(settings.recent_projects.value as number, 0, 512));
+	recent_projects.splice(Math.max(0, settings.recent_projects.value as number));
 	let fav_count = 0;
 	recent_projects.forEach((project, i) => {
 		if (project.favorite) {
@@ -638,8 +638,7 @@ function stripMarkdown(text: string): string {
 		.replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
 		.replace(/[#*_>`|-]{1,}/g, ' ')
 		.replace(/\s+/g, ' ')
-		.trim()
-		.slice(0, 1200);
+		.trim();
 }
 
 /**

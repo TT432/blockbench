@@ -53,12 +53,21 @@ export function buildAnimationTracks(export_scale = Settings.get('model_export_s
 							if (contains_script) break;
 						}
 						if (contains_script) {
-							let interval = 1 / Math.clamp(settings.animation_sample_rate.value, 0.1, 500);
+							let sample_rate = Math.max(0.1, settings.animation_sample_rate.value);
+							// Only original keys can replace a sample. Scanning the growing output here
+							// would make high-rate exports quadratic and drop adjacent frames to rounding.
+							let source_frames = keyframes.map(kf => kf.time * sample_rate).sort((a, b) => a - b);
+							let next_source = 0;
 							let last_values;
-							for (var time = 0; time < animation.length; time += interval) {
+							let frame_count = Math.ceil(animation.length * sample_rate);
+							if (!Number.isSafeInteger(frame_count)) continue;
+							for (let frame = 0; frame < frame_count; frame++) {
+								let time = frame / sample_rate;
 								Timeline.time = time;
 								let values = animator.interpolate(channel, false)
-								if (!values.equals(last_values) && !keyframes.find(kf => Math.epsilon(kf.time, time, interval))) {
+								while (next_source < source_frames.length && source_frames[next_source] <= frame - 1) next_source++;
+								let has_source = next_source < source_frames.length && source_frames[next_source] < frame + 1;
+								if (!values.equals(last_values) && !has_source) {
 									let new_keyframe = new Keyframe({
 										time, channel,
 										data_points: [{

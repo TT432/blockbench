@@ -12,8 +12,6 @@ export const UVEditor = {
 	sliders: {},
 	selected_element_faces: {},
 	previous_animation_frame: 1,
-	// #87：选中元素超过该数量时，UV 编辑器只显示贴图（逐个挂载组件会卡死界面）
-	max_displayed_elements: 250,
 	overlay_canvas: (() => {
 		let canvas = document.createElement('canvas');
 		canvas.classList.add('overlay_canvas');
@@ -2772,7 +2770,7 @@ Interface.definePanels(function() {
 	// face in the project: Vue only re-renders children whose props or own
 	// reactive dependencies (face UVs, face selection) actually changed.
 	const uv_editor_element_methods = {};
-	for (let method_name of ['isFaceSelected', 'dragFace', 'selectFace', 'resizeFace', 'rotateFace', 'selectCube', 'dragVertices', 'toPixels', 'getMeshFaceCorner', 'getMeshFaceWidth', 'getMeshFaceOutline', 'filterMeshFaces']) {
+	for (let method_name of ['isFaceSelected', 'dragFace', 'selectFace', 'resizeFace', 'rotateFace', 'selectCube', 'dragVertices', 'toPixels', 'getMeshFaceCorner', 'getMeshFaceWidth', 'getMeshFaceOutline']) {
 		uv_editor_element_methods[method_name] = function(...args) {
 			return UVEditor.vue[method_name](...args);
 		};
@@ -2837,7 +2835,7 @@ Interface.definePanels(function() {
 
 				<template v-if="element.type == 'mesh'">
 					<div class="mesh_uv_face uv_face"
-						v-for="(face, key) in filterMeshFaces(element)" :key="element.uuid + ':' + key"
+						v-for="(face, key) in element.faces" :key="element.uuid + ':' + key"
 						v-if="face.vertices.length > 2 && (display_uv !== 'selected_faces' || mode == 'paint' || isFaceSelected(element, key)) && face.getTexture() == texture"
 						:class="{selected: isFaceSelected(element, key)}"
 						@mousedown.prevent="dragFace(element, key, $event)"
@@ -4361,24 +4359,11 @@ Interface.definePanels(function() {
 						return (tex_coord / this.texture.width * this.inner_width + offset) + 'px';
 					}
 				},
-			getDisplayedUVElements() {
-					if (this.mode == 'uv' || this.uv_overlay) {
-						if (this.display_uv === 'all_elements' || this.mode == 'paint') {
-							return this.all_mappable_elements;
-						}
-						// #87：超大选择集逐个挂载 UV 组件会卡死界面，超过上限只显示贴图本身
-						// 反馈#163：上限可通过设置关闭（关闭后始终显示全部 UV，性能自负）
-						if (settings.community_paint_uv_display_cap.value && this.mappable_elements.length > UVEditor.max_displayed_elements) return [];
-						return this.mappable_elements;
-					} else {
-						return [];
-					}
-				},
-				isDisplayedUVElementsCapped() {
-					return (this.mode == 'uv' || this.uv_overlay)
-						&& this.display_uv !== 'all_elements' && this.mode != 'paint'
-						&& settings.community_paint_uv_display_cap.value
-						&& this.mappable_elements.length > UVEditor.max_displayed_elements;
+				getDisplayedUVElements() {
+					if (this.mode != 'uv' && !this.uv_overlay) return [];
+					return (this.display_uv === 'all_elements' || this.mode == 'paint')
+						? this.all_mappable_elements
+						: this.mappable_elements;
 				},
 				getMeshFaceOutline(face) {
 					let coords = [];
@@ -4413,18 +4398,6 @@ Interface.definePanels(function() {
 						max = Math.max(max, UV[axis]);
 					})
 					return max - min;
-				},
-				filterMeshFaces(element) {
-					let keys = Object.keys(element.faces);
-					if (keys.length > 2000) {
-						let result = {};
-						element.getSelectedFaces().forEach(key => {
-							result[key] = element.faces[key];
-						})
-						return result;
-					} else {
-						return element.faces;
-					}
 				},
 				isScalingAvailable() {
 					let element = this.mappable_elements[0];
@@ -5255,9 +5228,6 @@ Interface.definePanels(function() {
 								:mappable="mappable_elements_set.has(element)"
 								:revision="uv_revisions[element.uuid]"
 							></uv-editor-element>
-							<div v-if="isDisplayedUVElementsCapped()" style="position: absolute; bottom: 4px; left: 50%; transform: translateX(-50%); background: var(--color-back); opacity: 0.85; padding: 2px 8px; border-radius: 4px; pointer-events: none; white-space: nowrap;">
-								{{ tl('uv_editor.selection_cap_notice', [mappable_elements.length]) }}
-							</div>
 
 							<div id="uv_selection_frame" v-if="mode == 'uv' && isScalingAvailable()" :style="getUVSelectionFrameStyle()">
 								<div id="uv_rotate_handle" v-if="isRotatingAvailable()"

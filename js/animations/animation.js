@@ -30,7 +30,7 @@ export class Animation extends AnimationItem {
 		this.multi_selected = false;
 		this.length = 0;
 		this.path = '';
-		this.snapping = Math.clamp(settings.animation_snap.value, 10, 500);
+		this.snapping = Number.isFinite(settings.animation_snap.value) ? Math.max(10, settings.animation_snap.value) : 24;
 		this.animators = {};
 		this.markers = [];
 		this.type = 'animation';
@@ -59,7 +59,7 @@ export class Animation extends AnimationItem {
 		Merge.boolean(this, data, 'override')
 		Merge.number(this, data, 'length')
 		Merge.number(this, data, 'snapping')
-		this.snapping = Math.clamp(this.snapping, 10, 500);
+		this.snapping = Number.isFinite(this.snapping) ? Math.max(10, this.snapping) : 24;
 		if (typeof data.length == 'number') {
 			this.setLength(this.length)
 		}
@@ -164,14 +164,16 @@ export class Animation extends AnimationItem {
 		return AnimationCodec.codecs.bedrock.compileAnimation(this)
 	}
 	sampleIK(sample_rate = settings.animation_sample_rate.value) {
-		let interval = 1 / Math.clamp(sample_rate, 1, 144);
+		sample_rate = Number.isFinite(sample_rate) ? Math.max(1, sample_rate) : 1;
 		let last_time = Timeline.time;
 		let samples = {};
 
 		if (!NullObject.all.find(null_object => null_object.ik_target && this.getBoneAnimator(null_object)?.position.length)) return samples;
 
-		Timeline.time = 0;
-		while (Timeline.time <= this.length && Timeline.time <= 200) {
+		// Index by frame to keep sample times aligned with the exporter, even on long clips.
+		if (!Number.isSafeInteger(Math.ceil(this.length * sample_rate))) return samples;
+		for (let frame = 0; frame / sample_rate <= this.length; frame++) {
+			Timeline.time = frame / sample_rate;
 			// Bones
 			Animator.showDefaultPose(true);
 			
@@ -192,7 +194,6 @@ export class Animation extends AnimationItem {
 				}
 			})
 			Animator.resetLastValues();
-			Timeline.time += interval;
 		}
 
 		Timeline.time = last_time;
@@ -276,8 +277,9 @@ export class Animation extends AnimationItem {
 		Undo.finishSelection('Select animation')
 	}
 	setLength(len = this.length) {
+		if (!Number.isFinite(len)) return;
 		this.length = 0;
-		this.length = limitNumber(len, this.getMaxLength(), 1e4);
+		this.length = Math.max(len, this.getMaxLength());
 		if (Animation.selected == this) {
 			Timeline.vue._data.animation_length = this.length;
 			BarItems.slider_animation_length.update()
@@ -547,7 +549,7 @@ export class Animation extends AnimationItem {
 					},
 				},
 				override: {label: 'menu.animation.override', type: 'checkbox', value: this.override},
-				snapping: {label: 'menu.animation.snapping', type: 'number', value: this.snapping, step: 1, min: 10, max: 500},
+				snapping: {label: 'menu.animation.snapping', type: 'number', value: this.snapping, step: 1, min: 10},
 			},
 			component: {
 				components: {VuePrismEditor},
@@ -1260,7 +1262,7 @@ BARS.defineActions(function() {
 			return Animation.selected.length
 		},
 		change: function(modify) {
-			Animation.selected.setLength(limitNumber(modify(Animation.selected.length), 0, 1e4))
+			Animation.selected.setLength(modify(Animation.selected.length))
 		},
 		onBefore: function() {
 			Undo.initEdit({animations: [Animation.selected]});
@@ -1551,9 +1553,10 @@ BARS.defineActions(function() {
 				form: {
 					speed: {label: 'dialog.change_animation_speed.speed', type: 'range', value: initial_speed, min: 0.1, max: 4, step: 0.01, editable_range_label: true, full_width: true},
 					adjust_snapping: {label: 'dialog.change_animation_speed.adjust_snapping', type: 'checkbox', value: initial_adjust_snapping},
-					snapping: {label: 'menu.animation.snapping', type: 'number', value: initial_display_snapping, min: 1, max: 500, condition: result => result.adjust_snapping},
+					snapping: {label: 'menu.animation.snapping', type: 'number', value: initial_display_snapping, min: 1, condition: result => result.adjust_snapping},
 				},
 				onFormChange({speed, adjust_snapping, snapping}) {
+					if (!Number.isFinite(snapping)) snapping = initial_snapping;
 					if (speed != previous_speed) {
 						snapping = adjust_snapping ? Math.roundTo(initial_snapping * speed, 2) : initial_snapping
 						dialog.setFormValues({snapping}, false);

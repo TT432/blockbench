@@ -73,6 +73,11 @@ TimelineMarker.prototype.menu = new Menu([
 	},
 ])
 
+function snappingFPS(animation = Animation.selected) {
+	let fps = animation ? animation.snapping : settings.animation_snap.value;
+	return Number.isFinite(fps) ? Math.max(1, fps) : 1;
+}
+
 export const Timeline = {
 	animators: [],
 	selected: Keyframe.selected,//frames
@@ -157,11 +162,7 @@ export const Timeline = {
 			Timeline.selected.empty()
 			let row_height = Timeline.vue._data.row_height;
 			for (let animator of Timeline.animators) {
-				// 反馈#188：纵向虚拟化后，滚动到窗口外的动画器行不在 DOM 中，
-				// $('#…animator[uuid=…]') 查不到 → offsetTop 为 undefined → height 变 NaN →
-				// 整行被静默跳过。框选跨过滚动范围时因此只剩仍在 DOM（靠近指针）的几行
-				// 被选中（"只能框选住距离框选结束位置最近几个"）。行偏移改由行数据算出，
-				// 与 windowed_animators 的行布局同一口径。
+				// 框选与滚动定位共用行高及通道可见性判断。
 				let row = Timeline.getAnimatorRowOffset(animator);
 				if (!row) continue;
 				for (let kf of animator.keyframes) {
@@ -275,7 +276,7 @@ export const Timeline = {
 		},
 	},
 	setTime(seconds, editing) {
-		seconds = limitNumber(seconds, 0, 1000)
+		seconds = Number.isFinite(seconds) ? Math.max(0, seconds) : 0;
 		Timeline.time = seconds
 		Timeline.updatePlayhead()
 		if (!editing) {
@@ -298,9 +299,7 @@ export const Timeline = {
 			playhead_node.style.left = (Timeline.time * Timeline.vue._data.size) + 'px';
 		}
 	},
-	// 动画器行的纵向位置（timeline_body_inner 坐标）。与 windowed_animators 的
-	// 高度/可见性口径完全一致：行高 + 展开后可视通道行。虚拟化后目标行可能不在
-	// DOM 中，滚动定位不能依赖元素查询（反馈#174）。
+	// 动画器行在 timeline_body_inner 中的位置：标题行和实际展开的通道行。
 	getAnimatorRowOffset(animator) {
 		let vue = Timeline.vue;
 		if (!vue) return null;
@@ -376,16 +375,13 @@ export const Timeline = {
 		}
 	},
 	snapTime(time, animation) {
-		//return time;
-		if (time == undefined || isNaN(time)) {
-			time = Timeline.time;
-		}
-		if (!animation) animation = Animation.selected;
-		var fps = Math.clamp(animation ? animation.snapping : settings.animation_snap.value, 1, 120);
-		return Math.clamp(Math.round(time*fps)/fps, 0);
+		let fps = snappingFPS(animation || Animation.selected);
+		if (!Number.isFinite(time)) time = Timeline.time;
+		let frame = Math.round(time * fps);
+		return Math.max(0, Number.isFinite(frame) ? frame / fps : time);
 	},
 	getStep() {
-		return 1/Math.clamp(Animation.selected ? Animation.selected.snapping : settings.animation_snap.value, 1, 120);
+		return 1 / snappingFPS();
 	},
 	setup() {
 		let timeline_body = Panels.timeline.node.querySelector('#timeline_body');
@@ -916,35 +912,16 @@ export const Timeline = {
 	_keyframe_cache_animators: null,
 	_keyframe_cache_animator_count: 0,
 	_keyframe_cache_graph_state: null,
-	// Per-channel time-sorted keyframe copies for getVisibleKeyframes density
-	// sampling. Keyed by the channel array (WeakMap), invalidated via the epoch
-	// bump in invalidateKeyframeCache (keyframe add/remove, finished_edit,
-	// undo/redo, animation switch all funnel through there).
-	_keyframe_sort_cache: new WeakMap(),
-	_keyframe_sort_epoch: 0,
-	getSortedChannelKeyframes(keyframes) {
-		let entry = Timeline._keyframe_sort_cache.get(keyframes);
-		if (entry && entry.epoch === Timeline._keyframe_sort_epoch) return entry;
-		let sorted = keyframes.slice().sort((a, b) => a.time - b.time);
-		let median_gap = 0;
-		let n = sorted.length;
-		if (n > 2) {
-			let gaps = [];
-			for (let i = 1; i < n; i++) gaps.push(sorted[i].time - sorted[i-1].time);
-			gaps.sort((a, b) => a - b);
-			median_gap = gaps[Math.floor(gaps.length / 2)];
-		}
-		entry = {epoch: Timeline._keyframe_sort_epoch, sorted, median_gap};
-		Timeline._keyframe_sort_cache.set(keyframes, entry);
-		return entry;
-	},
 	invalidateKeyframeCache() {
 		Timeline._keyframe_cache_dirty = true;
-		Timeline._keyframe_sort_epoch++;
 		// Keyframes are not reactive (__v_skip); edits/undo/redo/animation switches
 		// funnel through here, so refresh the timeline markers imperatively.
 		if (Timeline.vue) {
 			Timeline.vue.graph_revision++;
+			// Changing FPS need not change the clip length or the zoom level.
+			if (Timeline.vue.frame_width !== Timeline.vue.size * Timeline.getStep()) {
+				Timeline.vue.updateTimecodes();
+			}
 			Timeline.vue.$forceUpdate();
 		}
 	},
@@ -1022,8 +999,8 @@ StateMemory.init("timeline_channels", "object", {
 // 反馈#185：时间轴「播放速度」滑条值记住上一次的设定（跨工程/跨启动）。
 // 社区版开关 community_playback_settings_memory：默认关闭，关闭时不恢复上次的速度（启动恒为 100%）。
 StateMemory.init('timeline_playback_speed', 'number', 100);
-Timeline.playback_speed = Settings.get('community_playback_settings_memory')
-	? limitNumber(StateMemory.timeline_playback_speed, 0, 10000)
+Timeline.playback_speed = Settings.get('community_playback_settings_memory') && Number.isFinite(StateMemory.timeline_playback_speed)
+	? Math.max(0, StateMemory.timeline_playback_speed)
 	: 100;
 
 Interface.definePanels(() => {
@@ -1088,11 +1065,10 @@ Interface.definePanels(() => {
 				animation_length: 0,
 				scroll_left: 0,
 				scroll_top: 0,
-				body_width: 1200,
-				body_height: 400,
+				row_height: 24,
+				frame_width: 0,
 				// Bumped imperatively when keyframe values change outside Vue reactivity
 				// (keyframes carry __v_skip); graph editor computeds depend on this.
-				row_height: 24,
 				graph_revision: 0,
 				head_width: Blockbench.isMobile ? 108 : Interface.data.timeline_head,
 				timecodes: [],
@@ -1122,51 +1098,6 @@ Interface.definePanels(() => {
 				graph_editor_animator() {
 					return this.animators.find(animator => animator.selected && animator instanceof BoneAnimator);
 				},
-				windowed_animators() {
-					// Vertical windowing: with hundreds of animators the full row list
-					// produces an unbounded amount of DOM. Only rows near the vertical
-					// viewport are rendered; spacers preserve the scrollable height.
-					// Row heights are uniform, so offsets are computed from the
-					// measured row_height and the same visibility conditions as the
-					// channel bar template below.
-					let row_height = this.row_height;
-					let scroll_top = this.scroll_top;
-					let view_bottom = scroll_top + this.body_height;
-					let buffer = row_height * 12;
-					let items = [];
-					let offset = 0;
-					let padding_top = 0;
-					let visible_bottom = 0;
-					for (let animator of this.animators) {
-						let height = row_height;
-						if (animator.expanded) {
-							for (let channel in animator.channels) {
-								if (this.channels[channel] != false
-									&& Condition(animator.channels[channel].condition, animator)
-									&& (!this.channels.hide_empty || animator[channel].length)
-								) {
-									height += row_height;
-								}
-							}
-						}
-						let bottom = offset + height;
-						if (bottom >= scroll_top - buffer && offset <= view_bottom + buffer) {
-							items.push(animator);
-							visible_bottom = bottom;
-						} else if (bottom < scroll_top - buffer) {
-							padding_top = bottom;
-						}
-						offset = bottom;
-					}
-					if (items.length == 0) {
-						padding_top = 0;
-					}
-					return {
-						items,
-						padding_top,
-						padding_bottom: Math.max(0, offset - visible_bottom)
-					};
-				},
 				zero_line() {
 					let height = this.graph_offset;
 					return `M0 ${height} L10000 ${height}`
@@ -1177,36 +1108,23 @@ Interface.definePanels(() => {
 				},
 				rulers() {
 					let lines = [];
-					let values = [0];
-
-					let interval_options = [1, 2, 4, 8, 10, 20, 25, 50, 100, 200, 250, 400, 500];
-					let estimate = 100 / Timeline.vue.graph_size;
-					if (estimate > 500) return values;
-					let interval = Math.snapToValues(estimate, interval_options);
-					let box_height = Timeline.vue.$refs.timeline_body.clientHeight;
-
-					for (let i = 1; i < 20; i += 1) {
-						let value = i * interval;
-						let keep_going = false;
-						if (this.graph_offset - value * this.graph_size > 0) {
-							values.push(value);
-							keep_going = true;
-						}
-						if (this.graph_offset + value * this.graph_size < box_height) {
-							values.push(i * -interval);
-							keep_going = true;
-						}
-						if (!keep_going) break;
-					}
-
-					values.forEach(value => {
-						let height = this.graph_offset - this.graph_size * value;
+					let box_height = this.$refs.timeline_body?.clientHeight;
+					let estimate = 100 / this.graph_size;
+					if (!box_height || !Number.isFinite(estimate) || estimate <= 0) return lines;
+					let interval = Math.snapToValues(estimate, [1, 2, 4, 8, 10, 20, 25, 50, 100, 200, 250, 400, 500]);
+					// Derive the visible tick indices directly, even when zero is offscreen.
+					let spacing = interval * this.graph_size;
+					let first = Math.ceil((this.graph_offset - box_height) / spacing);
+					let last = Math.floor(this.graph_offset / spacing);
+					if (!Number.isSafeInteger(first) || !Number.isSafeInteger(last)) return lines;
+					for (let i = first; i <= last; i++) {
+						let height = this.graph_offset - i * spacing;
 						lines.push({
 							position: height,
-							label: Math.round(value),
+							label: Math.round(i * interval),
 							path: `M0 ${height} L10000 ${height}`
 						});
-					})
+					}
 					return lines;
 				},
 				graphs() {
@@ -1347,7 +1265,7 @@ Interface.definePanels(() => {
 					if (settings.timecode_frame_number.value) {
 						const candidates = [1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000]
 						let px_per_frame = this.size * frame_time
-						let frames = candidates.find(f => f * px_per_frame >= min_spacing) || candidates[candidates.length-1]
+						let frames = candidates.find(f => f * px_per_frame >= min_spacing) || Math.ceil(min_spacing / px_per_frame)
 						step = frames * frame_time
 					} else {
 						const candidates = [0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 30, 60, 120]
@@ -1357,15 +1275,14 @@ Interface.definePanels(() => {
 					}
 					}
 
-					// Substep simplification
-					let substeps = step / Timeline.getStep()
-					while (substeps > 8) {
-						substeps /= 2;
-					}
-					
-					// Generate
-					var i = Math.floor(this.scroll_left / this.size / step) * step;
-					while (i < Math.ceil((this.scroll_left + timeline_container_width) / this.size / step) * step) {
+					// Draw one tick per frame without creating a DOM node for each tick.
+					this.frame_width = this.size * Timeline.getStep();
+					if (!Number.isFinite(step) || step <= 0) return;
+					let first = Math.floor(this.scroll_left / this.size / step);
+					let end = Math.ceil((this.scroll_left + timeline_container_width) / this.size / step);
+					if (!Number.isSafeInteger(first) || !Number.isSafeInteger(end)) return;
+					for (let tick = first; tick < end; tick++) {
+						let i = tick * step;
 						if (settings.timecode_frame_number.value) {
 							var text = Math.round(i / Timeline.getStep());
 						} else {
@@ -1374,10 +1291,8 @@ Interface.definePanels(() => {
 						this.timecodes.push({
 							time: i,
 							width: step,
-							substeps,
 							text,
 						})
-						i += step;
 					}
 
 					if (this.graph_editor_open) {
@@ -1444,55 +1359,6 @@ Interface.definePanels(() => {
 					let body = this.$refs.timeline_body;
 					this.scroll_left = body ? body.scrollLeft : 0;
 					this.scroll_top = body ? body.scrollTop : 0;
-					if (body) {
-						this.body_width = body.clientWidth;
-						this.body_height = body.clientHeight;
-					}
-				},
-				getVisibleKeyframes(animator, channel) {
-					let keyframes = animator[channel];
-					if (!settings.community_keyframe_density_culling.value) return keyframes;
-					if (!keyframes || keyframes.length == 0) return keyframes;
-					let size = this.size;
-					if (!size || !isFinite(size)) return keyframes;
-					// Horizontal windowing + uniform density sampling: only render
-					// markers inside the viewport; when markers would land closer than
-					// a few pixels, keep every stride-th keyframe in time order so the
-					// surviving markers stay exactly evenly spaced for evenly spaced
-					// keyframes (feedback #35: the old 4px-bucket greedy culling kept a
-					// beat-frequency subset — gaps alternated between N and N+1 frames,
-					// looking like broken spacing when zoomed out).
-					// Selected keyframes always render; while dragging, selected
-					// keyframes outside the viewport render as well.
-					let start_time = (this.scroll_left - 40) / size;
-					let end_time = (this.scroll_left + this.body_width + 40) / size;
-					let include_offscreen_selected = !!(Timeline.dragging_keyframes && Timeline.selected.length);
-					let result = [];
-					// Channel arrays are append-ordered (createKeyframe pushes), so the
-					// stride must be computed on a time-sorted copy. The copy is cached
-					// per channel array and invalidated through the same funnel as the
-					// marker refresh (Timeline.invalidateKeyframeCache).
-					let entry = Timeline.getSortedChannelKeyframes(keyframes);
-					let sorted = entry.sorted;
-					let n = sorted.length;
-					let stride = 1;
-					if (n > 2) {
-						let min_gap = 4 / size;
-						let median_gap = entry.median_gap;
-						if (median_gap > 0 && median_gap < min_gap) {
-							stride = Math.max(1, Math.ceil(min_gap / median_gap));
-						}
-					}
-					for (let i = 0; i < n; i++) {
-						let kf = sorted[i];
-						if (kf.time < start_time || kf.time > end_time) {
-							if (include_offscreen_selected && kf.selected) result.push(kf);
-							continue;
-						}
-						if (!kf.selected && stride > 1 && (i % stride) !== 0) continue;
-						result.push(kf);
-					}
-					return result;
 				},
 				measureRowHeight() {
 					Vue.nextTick(() => {
@@ -2152,7 +2018,7 @@ Interface.definePanels(() => {
 				size() {this.updateTimecodes(); Timeline.updatePlayhead()},
 				length() {this.updateTimecodes()},
 				scroll_left() {this.updateTimecodes()},
-				// Calibrate the virtualized row height once rows exist
+				// Measure row height for range selection and scroll positioning
 				'animators.length'(count) {if (count) this.measureRowHeight()},
 			},
 			mounted() {
@@ -2183,15 +2049,12 @@ Interface.definePanels(() => {
 							</div>
 						</div>
 						<div id="timeline_time_wrapper">
-						<div id="timeline_time" v-bind:style="{width: (size*length)+'px', left: -scroll_left+'px'}">
+						<div id="timeline_time" v-bind:style="{width: (size*length)+'px', left: -scroll_left+'px', '--frame-width': frame_width+'px'}">
 							<div id="timeline_custom_range_indicator" v-if="custom_range[1]" key="timeline_custom_range_indicator"
 								v-bind:style="{left: (custom_range[0] * size) + 'px', width: ((custom_range[1] - custom_range[0]) * size) + 'px'}"
 							/>
 								<div v-for="t in timecodes" class="timeline_timecode" :key="t.text" :style="{left: (t.time * size) + 'px', width: (t.width * size) + 'px'}">
 									<span>{{ t.text }}</span>
-									<div class="substeps">
-										<div v-for="n in Math.ceil(t.substeps)" :key="t.text + '-' + n"></div>
-									</div>
 								</div>
 							<div id="timeline_playhead"
 								key="timeline_playhead"
@@ -2231,8 +2094,7 @@ Interface.definePanels(() => {
 					</div>
 					<div id="timeline_body" ref="timeline_body" @scroll="updateScroll($event)">
 						<div id="timeline_body_inner" v-bind:style="{width: (size*length + head_width)+'px'}" @contextmenu.stop="openContextMenu($event)">
-							<div v-if="windowed_animators.padding_top" :style="{height: windowed_animators.padding_top + 'px'}"></div>
-							<li v-for="animator in windowed_animators.items" class="animator" :class="{selected: animator.selected, boneless: animator.displayPosition && !animator.node}" :uuid="animator.uuid" v-on:click="animator.clickSelect();">
+							<li v-for="animator in animators" class="animator" :class="{selected: animator.selected, boneless: animator.displayPosition && !animator.node}" :uuid="animator.uuid" v-on:click="animator.clickSelect();">
 								<div class="animator_head_bar">
 									<div class="channel_head" v-bind:style="{left: '0px', width: head_width+'px'}" v-on:dblclick.stop="toggleAnimator(animator)" @contextmenu.stop="animator.showContextMenu($event)">
 										<div class="text_button" v-on:click.stop="toggleAnimator(animator)">
@@ -2251,7 +2113,7 @@ Interface.definePanels(() => {
 									<div class="keyframe_section" v-if="!graph_editor_open">
 										<template v-for="(channel_options, channel) in animator.channels" v-if="!(animator.expanded && channels[channel] != false && (!channels.hide_empty || animator[channel].length))">
 											<div
-												v-for="keyframe in getVisibleKeyframes(animator, channel)"
+												v-for="keyframe in animator[channel]"
 												v-bind:style="{left: (8 + keyframe.time * size) + 'px'}"
 												class="keyframe"
 												v-bind:id="'_'+keyframe.uuid"
@@ -2293,7 +2155,7 @@ Interface.definePanels(() => {
 									</div>
 									<div class="keyframe_section" v-if="!graph_editor_open" @dblclick.self="createKeyframeAt(animator, channel, $event)">
 										<div
-											v-for="keyframe in getVisibleKeyframes(animator, channel)"
+											v-for="keyframe in animator[channel]"
 											v-bind:style="{left: (8 + keyframe.time * size) + 'px', color: getColor(keyframe.color)}"
 											class="keyframe"
 											v-bind:class="{[keyframe.channel]: true, selected: keyframe.selected, has_expressions: keyframe.has_expressions}"
@@ -2315,7 +2177,6 @@ Interface.definePanels(() => {
 									</div>
 								</div>
 							</li>
-							<div v-if="windowed_animators.padding_bottom" :style="{height: windowed_animators.padding_bottom + 'px'}"></div>
 							<div id="timeline_empty_head" class="channel_head" v-bind:style="{width: head_width+'px'}">
 							</div>
 							<div id="timeline_selector" class="selection_rectangle"></div>
@@ -2353,7 +2214,7 @@ Interface.definePanels(() => {
 								</svg>
 								<template v-if="graph_editor_animator">
 									<div
-										v-for="keyframe in getVisibleKeyframes(graph_editor_animator, graph_editor_channel)"
+										v-for="keyframe in graph_editor_animator[graph_editor_channel]"
 										v-bind:style="{left: (10 + keyframe.time * size) + 'px', top: (graph_offset - keyframe.display_value * graph_size - 8) + 'px', color: getColor(keyframe.color)}"
 										class="keyframe graph_keyframe"
 										v-bind:class="[keyframe.channel, keyframe.selected?'selected':'']"
@@ -2482,13 +2343,14 @@ BARS.defineActions(function() {
 		settings: {
 			default: 100,
 			min: 0,
-			max: 10000
 		},
 		get: function() {
 			return Timeline.playback_speed;
 		},
 		change: function(modify) {
-			Timeline.playback_speed = limitNumber(modify(Timeline.playback_speed), 0, 10000)
+			let speed = modify(Timeline.playback_speed);
+			if (!Number.isFinite(speed)) return;
+			Timeline.playback_speed = Math.max(0, speed);
 			// 社区版开关 community_playback_settings_memory：关闭时不写回记忆（滑条本身照常工作）
 			if (Settings.get('community_playback_settings_memory')) {
 				StateMemory.set('timeline_playback_speed', Timeline.playback_speed)
@@ -2573,7 +2435,7 @@ BARS.defineActions(function() {
 		keybind: new Keybind({key: 188}),
 		click: function (e) {
 			if (Modes.animate || Prop.active_panel == 'timeline') {
-				let time = Timeline.snapTime(limitNumber(Timeline.time - Timeline.getStep(), 0, 1e4));
+				let time = Timeline.snapTime(Timeline.time - Timeline.getStep());
 				Timeline.setTime(time);
 				Timeline.playAudioStutter();
 				Animator.preview()
@@ -2589,7 +2451,7 @@ BARS.defineActions(function() {
 		keybind: new Keybind({key: 190}),
 		click: function (e) {
 			if (Modes.animate || Prop.active_panel == 'timeline') {
-				let time = Timeline.snapTime(limitNumber(Timeline.time + Timeline.getStep(), 0, 1e4));
+				let time = Timeline.snapTime(Timeline.time + Timeline.getStep());
 				Timeline.setTime(time);
 				Timeline.playAudioStutter();
 				Animator.preview()

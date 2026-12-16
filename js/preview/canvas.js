@@ -1106,7 +1106,7 @@ export function initCanvas() {
 	}
 	Canvas.buildGroundPlane = function() {
 		if (!Canvas.ground_plane) return;
-		let blocks = Math.clamp(settings.ground_plane_size?.value ?? 256, 1, 8192);
+		let blocks = Math.max(1, settings.ground_plane_size?.value ?? 256);
 		let size = blocks * 16;
 		// 方块边界的世界坐标：居中网格格式在 ±block_size/2（半个方块），其它格式在整格上。
 		// 接地面居中于世界原点后，UV 起点要相应平移半格，否则贴图格线与方块边界差半格。

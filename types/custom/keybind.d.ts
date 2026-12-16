@@ -149,7 +149,7 @@ declare global {
 		const open: boolean
 		/** The interface type of the action control. */
 		const type: string
-		/** The maximum number of entries shown in the action control list. */
+		/** @deprecated Search results are no longer capped. Always Infinity. */
 		const max_length: number
 		/**
 		 * Opens the action control and searches for the given input.
