@@ -525,6 +525,7 @@ export const MenuBar = {
 			'swap_tools',
 			'action_control',
 			new MenuSeparator('tools'),
+			'scoped_bulk_rename',
 			'predicate_overrides',
 			'convert_to_mesh',
 			'convert_mesh_to_cubes',

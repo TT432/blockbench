@@ -761,64 +761,143 @@ export function renameOutliner(element) {
 function openBulkRenameDialog(nodes, kind) {
 	nodes = nodes.filter(node => node);
 	if (!nodes.length) return;
-	let dialog = new Dialog({
+	return new Dialog({
 		id: 'bulk_rename',
 		title: 'generic.rename',
 		width: 480,
-		form: {
-			mode: {
-				label: 'dialog.bulk_rename.mode',
-				type: 'select',
-				value: 'replace',
-				options: {
-					replace: 'dialog.bulk_rename.mode.replace',
-					prefix: 'dialog.bulk_rename.mode.prefix',
-					suffix: 'dialog.bulk_rename.mode.suffix',
-				},
-			},
-			base_name: {
-				label: 'generic.name',
-				type: 'text',
-				value: nodes[0].name,
-				description: 'message.rename_elements.numbering',
-				condition: form => form.mode == 'replace',
-			},
-			affix: {
-				label: 'dialog.bulk_rename.affix',
-				type: 'text',
-				value: '',
-				description: 'dialog.bulk_rename.affix.desc',
-				condition: form => form.mode != 'replace',
-			},
-		},
+		form: bulkRenameFields(nodes[0].name),
 		onConfirm(result) {
-			let mode = result.mode;
-			let name = (result.base_name || '').trim();
-			let affix = result.affix || '';
-			if (mode == 'replace' ? !name : !affix) return false;
-
-			Undo.initEdit(kind == 'group' ? {groups: nodes} : {elements: nodes});
-			nodes.forEach((node, i) => {
-				if (mode == 'replace') {
-					node.name = name.replace(/%+/g, val => {
-						return (node.getParentArray().indexOf(node)+1).toDigitString(val.length)
-					}).replace(/\$+/g, val => {
-						return (i+1).toDigitString(val.length)
-					});
-				} else if (mode == 'prefix') {
-					node.name = affix + node.name;
-				} else {
-					node.name = node.name + affix;
-				}
-				if (kind == 'group' ? Format.bone_rig : Condition(node.getTypeBehavior('unique_name'))) {
-					node.createUniqueName();
-				}
-			})
-			Undo.finishEdit(kind == 'group' ? 'Rename group' : 'Rename');
-			return true;
+			return applyBulkRename(nodes, kind, result);
 		}
 	}).show();
-	return dialog;
+}
+function bulkRenameFields(initial_name) {
+	return {
+		mode: {
+			label: 'dialog.bulk_rename.mode',
+			type: 'select',
+			value: 'replace',
+			options: {
+				replace: 'dialog.bulk_rename.mode.replace',
+				prefix: 'dialog.bulk_rename.mode.prefix',
+				suffix: 'dialog.bulk_rename.mode.suffix',
+			},
+		},
+		base_name: {
+			label: 'generic.name',
+			type: 'text',
+			value: initial_name,
+			description: 'message.rename_elements.numbering',
+			condition: form => form.mode == 'replace',
+		},
+		affix: {
+			label: 'dialog.bulk_rename.affix',
+			type: 'text',
+			value: '',
+			description: 'dialog.bulk_rename.affix.desc',
+			condition: form => form.mode != 'replace',
+		},
+	};
+}
+function applyBulkRename(nodes, kind, result) {
+	let mode = result.mode;
+	let name = (result.base_name || '').trim();
+	let affix = result.affix || '';
+	if (mode == 'replace' ? !name : !affix) return false;
+
+	if (kind == 'scoped') {
+		Undo.initEdit({
+			groups: nodes.filter(node => node instanceof Group),
+			elements: nodes.filter(node => node instanceof OutlinerElement),
+			group_fields: ['name'], element_fields: ['name'], mirror_modeling: false,
+		});
+	} else {
+		Undo.initEdit(kind == 'group' ? {groups: nodes} : {elements: nodes});
+	}
+	nodes.forEach((node, i) => {
+		if (mode == 'replace') {
+			node.name = name.replace(/%+/g, val => {
+				return (node.getParentArray().indexOf(node)+1).toDigitString(val.length)
+			}).replace(/\$+/g, val => {
+				return (i+1).toDigitString(val.length)
+			});
+		} else if (mode == 'prefix') {
+			node.name = affix + node.name;
+		} else {
+			node.name = node.name + affix;
+		}
+		if (node instanceof Group ? Format.bone_rig : Condition(node.getTypeBehavior('unique_name'))) {
+			node.createUniqueName();
+		}
+	})
+	Undo.finishEdit(kind == 'group' ? 'Rename group' : 'Rename');
+	return true;
+}
+// #441：按大纲顺序遍历一次。只以直接选中的分组为范围根，不把联选的子组当成根。
+function openScopedBulkRename() {
+	if (!Settings.get('community_scoped_bulk_rename')) return;
+	if (!Project || Format.id == 'skin' || !(Modes.edit || Modes.paint)) return;
+	stopRenameOutliner();
+	let selected = new Set(Group.multi_selected);
+	let project = [], descendants = [];
+	let types = {};
+	function visit(nodes, in_group) {
+		for (let node of nodes) {
+			let is_root = selected.has(node);
+			if (!node.isEffectivelyLocked()) {
+				project.push(node);
+				if (in_group && !is_root) descendants.push(node);
+				types[node.type] ??= tl('data.' + node.type, undefined, node.constructor.display_name || node.type);
+			}
+			if (node.children) visit(node.children, in_group || is_root);
+		}
+	}
+	visit(Outliner.root, false);
+	if (!project.length) return Blockbench.showQuickMessage('message.no_valid_elements');
+
+	let count = Interface.createElement('div', {class: 'small_text'});
+	function targets(form) {
+		let candidates = form.scope == 'project' ? project : descendants;
+		return candidates.filter(node => form.types[node.type]);
+	}
+	new Dialog({
+		id: 'scoped_bulk_rename',
+		title: 'action.scoped_bulk_rename',
+		width: 500,
+		form_first: true,
+		form: {
+			scope: {
+				label: 'dialog.scoped_bulk_rename.scope', type: 'inline_select',
+				value: selected.size ? 'descendants' : 'project',
+				options: {
+					descendants: 'dialog.scoped_bulk_rename.descendants',
+					project: 'dialog.scoped_bulk_rename.project',
+				},
+			},
+			types: {
+				label: 'dialog.select.type', type: 'inline_multi_select', options: types,
+				value: Object.fromEntries(Object.keys(types).map(type => [type, true])),
+			},
+			...bulkRenameFields(''),
+		},
+		lines: [count],
+		onOpen() {
+			this.onFormChange(this.getFormResult());
+		},
+		onFormChange(form) {
+			let matches = targets(form).length;
+			count.textContent = form.scope == 'descendants' && !selected.size
+				? tl('dialog.scoped_bulk_rename.no_group')
+				: tl('dialog.scoped_bulk_rename.count', [matches]);
+			this.object.querySelector('.confirm_btn').disabled = !matches;
+		},
+		onConfirm(form) {
+			if (!Settings.get('community_scoped_bulk_rename')) return;
+			let nodes = targets(form);
+			if (!nodes.length) return false;
+			return applyBulkRename(nodes, 'scoped', form);
+		},
+	}).show();
 }
 export function stopRenameOutliner(save) {
 	if (Blockbench.hasFlag('renaming')) {
@@ -1158,6 +1237,13 @@ SharedActions.add('invert_selection', {
 })
 
 BARS.defineActions(function() {
+	new Action('scoped_bulk_rename', {
+		icon: 'drive_file_rename_outline',
+		category: 'edit',
+		condition: () => Settings.get('community_scoped_bulk_rename') && (Modes.edit || Modes.paint)
+			&& Format.id != 'skin' && Outliner.root.length > 0,
+		click: openScopedBulkRename,
+	});
 	new Action('add_element', {
 		icon: 'add_2',
 		condition: {modes: ['edit']},

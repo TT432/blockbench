@@ -175,6 +175,16 @@ export const COMMUNITY_FEATURES: CommunityFeature[] = [
 		compare: '原版多选重命名只能把所有选中项改成同一个名字。',
 	},
 	{
+		id: 'scoped_bulk_rename',
+		name: '按范围批量重命名',
+		area: '编辑模式',
+		kind: '新增',
+		entry: '工具 → 批量重命名',
+		summary: '选择整个工程或选中分组的所有后代（不含选中分组本身），再点选分组、方块、定位器等类型。核对匹配数量后可替换名称、加前缀或后缀。% 表示同级序号，$ 表示匹配项的顺序。跳过锁定节点，整批可一次撤销。',
+		compare: '原有 F2 重命名保持不变。',
+		toggle: 'community_scoped_bulk_rename',
+	},
+	{
 		id: 'cube_add_group_wrap',
 		name: '单个方块建文件夹自动包裹',
 		area: '编辑模式',

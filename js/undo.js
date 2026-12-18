@@ -606,7 +606,13 @@ UndoSystem.save = class {
 			})
 		}*/
 
-		if (this.groups) {
+		if (this.groups && this.aspects?.group_fields?.length == 1 && this.aspects.group_fields[0] == 'name') {
+			// #441：纯名称快照不重建分组，也不清空选区，否则再次打开工具会切换到整个工程。
+			for (let {uuid, name} of this.groups) {
+				let group = OutlinerNode.uuids[uuid];
+				if (group instanceof Group) group.name = name;
+			}
+		} else if (this.groups) {
 			Group.multi_selected.empty();
 			Group.syncDirectlySelectedFlags();
 			for (let saved_group of this.groups) {

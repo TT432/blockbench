@@ -551,6 +551,9 @@ function setupSettings() {
 	new Setting('community_delete_empty_groups', {category: 'community', value: false, onChange() {
 		if (typeof BARS !== 'undefined') BARS.updateConditions();
 	}});
+	new Setting('community_scoped_bulk_rename', {category: 'community', value: false, onChange() {
+		if (typeof BARS !== 'undefined') BARS.updateConditions();
+	}});
 	// 新建组沿用父组名：默认关闭。生效点 outliner/types/group.js 的 Action add_group
 	// （仅当目标父级确实是分组时，新组名改成 父组名+数字，再交给 createUniqueName 保证唯一）。
 	new Setting('community_group_name_from_parent', {category: 'community', value: false, onChange() {

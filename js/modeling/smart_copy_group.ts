@@ -62,14 +62,16 @@ function setInitial(group: Group, initial: boolean) {
  *   不改模型几何，但早前会顺手给这条 undo 记一份完整 outliner 快照，撤销时
  *   `Outliner.loadJSON` 重建节点，动画模式下的骨骼姿态随之丢失（#352）。
  */
-function syncSkipEdit(aspects: UndoAspects): boolean {
+function syncSkipEdit(aspects: UndoAspects & {element_fields?: string[], group_fields?: string[]}): boolean {
 	let touches_nodes = aspects.elements != null || aspects.groups != null || aspects.group != null || !!aspects.outliner;
 	if (!touches_nodes) return true;
 	// 反馈#381（复报）：工具栏 / 菜单的「切换可见」对组是显式联动操作，调用方会传
 	// `smart_copy_visibility`。它虽然只带 visibility 字段，也必须进入同步流程——
 	// 否则 initEdit 直接返回，显隐快照不存在，对侧成员不会一起隐藏。
 	if (aspects.smart_copy_visibility) return false;
-	let fields = aspects.element_fields as string[] | undefined;
+	let {element_fields: fields, group_fields} = aspects;
+	// #441：仅改名的窄快照已经限定目标，不能再同步到范围外的配对节点。
+	if (fields?.length == 1 && fields[0] == 'name' && group_fields?.length == 1 && group_fields[0] == 'name') return true;
 	return !!fields?.length && fields.every(field => field == 'visibility');
 }
 
