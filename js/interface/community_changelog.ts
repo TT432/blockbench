@@ -10,6 +10,14 @@ interface ChangelogEntry {
 
 const COMMUNITY_CHANGELOG: ChangelogEntry[] = [
 	{
+		version: '5.4.35',
+		date: '2026-12-18',
+		changes: [
+			'在「设置 → 社区版功能」开启「按范围批量重命名」后，可在「工具」菜单按选中分组的后代或整个工程筛选节点类型，批量替换名称、添加前缀或后缀。默认关闭，原有 F2 重命名不变（#441）',
+			'修复动画控制器右下角的画布按钮盖住「项目」等对话框、拦截点击的问题（#442）',
+		],
+	},
+	{
 		version: '5.4.34',
 		date: '2026-12-16',
 		changes: [
