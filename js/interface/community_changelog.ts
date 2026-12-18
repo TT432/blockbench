@@ -10,6 +10,13 @@ interface ChangelogEntry {
 
 const COMMUNITY_CHANGELOG: ChangelogEntry[] = [
 	{
+		version: '5.4.36',
+		date: '2026-12-19',
+		changes: [
+			'修复使用「仅显示所选项」（I）后，点亮其他组的眼睛仍看不到模型的问题。默认保留独显前手动隐藏的子项。',
+		],
+	},
+	{
 		version: '5.4.35',
 		date: '2026-12-18',
 		changes: [
