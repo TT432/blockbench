@@ -352,6 +352,7 @@ UndoSystem.save = class {
 		this.aspects = aspects;
 
 		this.mode = Modes.selected.id;
+		if (aspects.isolate_selection) this.only_hidden_elements = Project.only_hidden_elements || null;
 
 		/*if (aspects.selection) {
 			this.selection = [];
@@ -606,7 +607,16 @@ UndoSystem.save = class {
 			})
 		}*/
 
-		if (this.groups && this.aspects?.group_fields?.length == 1 && this.aspects.group_fields[0] == 'name') {
+		if (this.aspects?.isolate_selection) {
+			// 独显的组快照只含显隐，不能用完整分组重建流程清掉当前选择。
+			if (this.only_hidden_elements) Project.only_hidden_elements = this.only_hidden_elements;
+			else delete Project.only_hidden_elements;
+			for (let {uuid, visibility} of this.groups) {
+				let group = OutlinerNode.uuids[uuid];
+				if (group instanceof Group) group.visibility = visibility;
+			}
+			Outliner.syncAllNodeDomStates();
+		} else if (this.groups && this.aspects?.group_fields?.length == 1 && this.aspects.group_fields[0] == 'name') {
 			// #441：纯名称快照不重建分组，也不清空选区，否则再次打开工具会切换到整个工程。
 			for (let {uuid, name} of this.groups) {
 				let group = OutlinerNode.uuids[uuid];

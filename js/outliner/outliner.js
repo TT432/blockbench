@@ -1577,26 +1577,36 @@ BARS.defineActions(function() {
 		condition: {modes: ['edit', 'paint']},
 		click() {
 			if (PointerTarget.hasMinPriority(2)) return;
-			let enabled = !Project.only_hidden_elements;
-
-			if (Project.only_hidden_elements) {
-				let hidden_set = new Set(Project.only_hidden_elements);
-				let affected = Project.elements.filter(el => typeof el.visibility == 'boolean' && hidden_set.has(el.uuid));
-				Undo.initEdit({elements: affected, element_fields: ['visibility']})
-				affected.forEach(el => {
-					el.visibility = true;
-				})
-				delete Project.only_hidden_elements;
+			let restoring = !!Project.only_hidden_elements;
+			let elements, groups;
+			if (restoring) {
+				let hidden = new Set(Project.only_hidden_elements);
+				elements = Project.elements.filter(el => hidden.has(el.uuid));
+				groups = Group.all.filter(group => hidden.has(group.uuid));
 			} else {
-				// 反馈#254：独显同样是批量可见性操作，锁定元素（含祖先组锁定）不参与
-				let affected = Project.elements.filter(el => typeof el.visibility == 'boolean' && !el.selected && el.visibility && !el.isEffectivelyLocked());
-				Undo.initEdit({elements: affected, element_fields: ['visibility']})
-				affected.forEach(el => {
-					el.visibility = false;
-				})
-				Project.only_hidden_elements = affected.map(el => el.uuid);
+				// 只熄灭被独显完全藏空的组。选中项或锁定项仍可见时，保留它们的祖先。
+				let hidden_parents = new Set(), visible_parents = new Set();
+				elements = Project.elements.filter(el => {
+					if (el.visibility !== true) return false;
+					let hide = !el.selected && !el.isEffectivelyLocked() && !el.getLockedVisibilityAncestor();
+					let parents = hide ? hidden_parents : visible_parents;
+					for (let parent = el.parent; parent instanceof Group && !parents.has(parent); parent = parent.parent) {
+						parents.add(parent);
+					}
+					return hide;
+				});
+				groups = Group.all.filter(group => group.visibility && hidden_parents.has(group) && !visible_parents.has(group)
+					&& !group.isEffectivelyLocked() && !group.getLockedVisibilityAncestor());
 			}
 
+			Undo.initEdit({elements, groups, element_fields: ['visibility'], group_fields: ['visibility'], isolate_selection: true});
+			let affected = [...elements, ...groups];
+			for (let node of affected) node.visibility = restoring;
+			if (restoring) {
+				delete Project.only_hidden_elements;
+			} else {
+				Project.only_hidden_elements = affected.map(node => node.uuid);
+			}
 			Canvas.updateVisibility();
 			Undo.finishEdit('Toggle visibility on everything except selection');
 		}
@@ -1910,10 +1920,14 @@ Interface.definePanels(function() {
 										new_affected.forEach(child => { memory[child.uuid] = child.visibility !== false; });
 										node.visibility_cascade_memory = memory;
 									} else if (!Settings.get('community_group_hide_cascade')) {
-										let memory = node.visibility_cascade_memory || {};
+										let memory = node.visibility_cascade_memory;
 										node.visibility_cascade_memory = null;
+										// 独显直接隐藏了整组，第一次点亮时按独显前的状态恢复，保留原本隐藏的子项。
+										let isolated = !memory && Project.only_hidden_elements && new Set(Project.only_hidden_elements);
 										new_affected.forEach(child => {
-											if (child !== node && child.uuid in memory) target_values[child.uuid] = memory[child.uuid];
+											if (child === node) return;
+											if (memory && child.uuid in memory) target_values[child.uuid] = memory[child.uuid];
+											else if (isolated && isolated.has(node.uuid)) target_values[child.uuid] = child.visibility || isolated.has(child.uuid);
 										});
 									} else {
 										node.visibility_cascade_memory = null;
