@@ -2351,7 +2351,9 @@
 	}
 
 /* Animation Controllers */
+/* #442：画布内部的工具、框选和状态层级不应越过对话框及其遮罩。 */
 #animation_controllers_wrapper {
+	isolation: isolate;
 	flex-grow: 1;
 	background-color: var(--color-back);
 	overflow: clip;
