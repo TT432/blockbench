@@ -688,7 +688,41 @@ export function updateKeyframeValue(axis, value, data_point) {
 	// Keyframes are not reactive; keep the graph editor in sync with panel edits
 	if (Timeline.vue && Timeline.vue.graph_editor_open) Timeline.vue.graph_revision++;
 }
-export function updateKeyframeSelection() {
+// 扩展可在恢复和预览途中读取轨迹。启动时记下内建监听器，有额外订阅时保留两次取样。
+const trail_listeners = new Map();
+onVueSetup(() => {
+	for (let event of ['load_undo_save', 'display_animation_frame', 'pre_stack_node_animations']) {
+		trail_listeners.set(event, new Set(Blockbench.events[event]));
+	}
+});
+
+// 撤销时 load_undo_save 之前和 updateSelection 中都刷新选区。只合并无副作用的
+// 数值骨骼轨迹，Molang 表达式可能在取样时写变量。
+function canDeferUndoTrail() {
+	let group = Group.first_selected;
+	let animation = Animation.selected;
+	if (!group || Project.motion_trail_lock || Timeline.playing || animation.blend_weight) return false;
+	if (!trail_listeners.size || Blockbench.events.update_keyframe_selection?.length ||
+		Blockbench.events.interpolate_keyframes?.length || Blockbench.events.display_default_pose?.length) return false;
+	for (let [event, listeners] of trail_listeners) {
+		if (Blockbench.events[event]?.some(fn => !listeners.has(fn))) return false;
+	}
+
+	for (let node = group; node instanceof OutlinerNode; node = node.parent) {
+		let animator = animation.animators[node.uuid];
+		if (node.constructor !== Group || animator?.constructor !== BoneAnimator) return false;
+		for (let channel in animator.channels) {
+			if (animator.channels[channel].displayFrame || !Array.isArray(animator[channel])) return false;
+			for (let frame of animator[channel]) {
+				for (let point of frame.data_points) {
+					if (isNaN(point.x) || isNaN(point.y) || isNaN(point.z)) return false;
+				}
+			}
+		}
+	}
+	return true;
+}
+export function updateKeyframeSelection(options) {
 	// Hot path: runs on every selection change with potentially 100k+ keyframes.
 	// Use a Set for membership tests and an allocation-free expression check
 	// (equivalent to exportMolang: numeric strings are not expressions).
@@ -724,7 +758,9 @@ export function updateKeyframeSelection() {
 		}
 	}
 	if (settings.motion_trails.value && Modes.animate && Animation.selected && (Group.first_selected || (Outliner.selected[0] && Outliner.selected[0].constructor.animator) || Project.motion_trail_lock)) {
-		Animator.showMotionTrail();
+		// 保留原有姿态预览与选区通知，仅将轨迹求值留给同次恢复的最后一轮。
+		if (options?.defer_motion_trail && canDeferUndoTrail()) Animator.preview();
+		else Animator.showMotionTrail();
 	} else if (Animator.motion_trail.parent) {
 		Animator.clearMotionTrail();
 	}

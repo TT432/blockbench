@@ -1031,7 +1031,8 @@ UndoSystem.save = class {
 						}
 					}
 				}
-				updateKeyframeSelection()
+				// 下方 updateSelection 会在撤销缓存失效后再次同步关键帧选区与轨迹。
+				updateKeyframeSelection({defer_motion_trail: !is_session && animation === Animation.selected});
 			}
 		}
 
