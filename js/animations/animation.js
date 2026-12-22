@@ -453,20 +453,30 @@ export class Animation extends AnimationItem {
 		return this;
 	}
 	getMaxLength() {
-		var len = this.length||0
-
-		for (var uuid in this.animators) {
-			var bone = this.animators[uuid]
-			var keyframes = bone.keyframes;
-			if (keyframes.find(kf => kf.interpolation == 'catmullrom')) {
-				keyframes = keyframes.slice().sort((a, b) => a.time - b.time);
+		let len = this.length || 0;
+		for (let uuid in this.animators) {
+			let keyframes = this.animators[uuid].keyframes;
+			// 原稳定排序只排除每个动画器末尾的一个 Catmull-Rom 控制点。
+			// 同一时间以通道合并顺序中的最后一帧为准，无须复制并排序整条轨道。
+			let last = -1;
+			for (let i = 0; i < keyframes.length; i++) {
+				let time = keyframes[i].time;
+				if (!Number.isFinite(time)) {
+					// 非标准时间码沿用旧排序的比较和类型转换行为。
+					if (keyframes.some(kf => kf.interpolation == 'catmullrom')) {
+						keyframes = keyframes.slice().sort((a, b) => a.time - b.time);
+					}
+					last = keyframes.length - 1;
+					break;
+				}
+				if (last < 0 || time >= keyframes[last].time) last = i;
 			}
-			keyframes.forEach((kf, i) => {
-				if (kf.interpolation == 'catmullrom' && i == keyframes.length-1) return;
+			for (let i = 0; i < keyframes.length; i++) {
+				if (i === last && keyframes[i].interpolation == 'catmullrom') continue;
 				len = Math.max(len, keyframes[i].time);
-			})
+			}
 		}
-		return len
+		return len;
 	}
 	setLoop(value, undo) {
 		if ((value == 'once' || value == 'loop' || value == 'hold') && value !== this.loop) {
