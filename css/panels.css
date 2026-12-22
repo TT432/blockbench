@@ -2647,7 +2647,9 @@ span.controller_state_section_info {
 	bottom: 12px;
 	display: flex;
 	gap: 6px;
-	z-index: 30;
+	/* #442：变换后的 .ac_canvas 自成一层。工具栏只需高于画布，
+	   即便主题覆盖外层 isolation，也要低于遮罩和对话框。 */
+	z-index: 1;
 }
 .ac_tool_button {
 	width: 34px;
