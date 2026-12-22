@@ -99,6 +99,11 @@ function before_transforms(source: OutlinerNode, counterpart: OutlinerNode) {
 	return {own: own_before, source: source_before};
 }
 
+interface SmartCopyBatch {
+	members: Map<UUID, Group[]>
+	mirrored: Set<OutlinerElement>
+}
+
 export const MirrorModeling = {
 	initial_transformer_position: 0,
 	outliner_snapshot: null,
@@ -124,7 +129,7 @@ export const MirrorModeling = {
 
 		return true;
 	},
-	createClone(original: OutlinerElement, undo_aspects: UndoAspects) {
+	createClone(original: OutlinerElement, undo_aspects: UndoAspects, batch?: SmartCopyBatch) {
 		// Create or update clone
 		let options = BarItems.mirror_modeling.tool_config.options;
 		// 反馈#288：智能镜像组两侧要镜像对称，UV 必须跟几何一起镜像（两侧仍读同一块纹理区域，
@@ -142,7 +147,7 @@ export const MirrorModeling = {
 		let element_before_snapshot;
 
 		if (mirror_element == original) return;
-		if (mirror_element && !Outliner.elements.includes(mirror_element)) return;
+		if (mirror_element && (batch ? OutlinerNode.uuids[mirror_element.uuid] !== mirror_element : !Outliner.elements.includes(mirror_element))) return;
 
 		if (mirror_element) {
 			element_before_snapshot = mirror_element.getUndoCopy(undo_aspects);
@@ -182,7 +187,7 @@ export const MirrorModeling = {
 			let sync_parents = !cached_data?.smart_pair
 				|| typeof SmartCopyGroup == 'undefined'
 				// 反馈#393：属性链接状态按这一对所在的那条链接判定（多条链接并存时互不牵连）
-				|| SmartCopyGroup.groupSyncEnabled(original);
+				|| SmartCopyGroup.groupSyncEnabled(original, batch?.members);
 			function updateParent(child: OutlinerNode, child_b: OutlinerNode) {
 				let parent = child.parent;
 				let parent_b = child_b.parent;
@@ -191,7 +196,10 @@ export const MirrorModeling = {
 				if (parent instanceof OutlinerNode == false || parent.getTypeBehavior('parent') != true) return;
 				if (parent_b instanceof OutlinerNode == false || parent_b.getTypeBehavior('parent') != true) return;
 
-				let before_snapshot = parent_b instanceof Group ? parent_b.getSaveCopy() : undefined;
+				// 同一父组可能有成百上千个方块，撤销始终只保留第一次修改之前的快照。
+				let before_snapshot = parent_b instanceof Group
+					? (Undo.current_save.groups?.find(group => group.uuid == parent_b.uuid) ?? parent_b.getSaveCopy())
+					: undefined;
 				MirrorModeling.updateParentNodeCounterpart(parent_b, parent,
 					mirror_centers.length ? mirror_centers : undefined, mirror_axes, before_transforms(parent, parent_b));
 				if (parent_b instanceof Group) MirrorModeling.insertGroupIntoUndo(parent_b, undo_aspects, before_snapshot);
@@ -257,7 +265,12 @@ export const MirrorModeling = {
 			}
 		}
 
-		MirrorModeling.insertElementIntoUndo(mirror_element, undo_aspects, element_before_snapshot);
+		if (batch && element_before_snapshot) {
+			MirrorModeling.insertElementPreSnapshot(mirror_element, element_before_snapshot);
+			batch.mirrored.add(mirror_element);
+		} else {
+			MirrorModeling.insertElementIntoUndo(mirror_element, undo_aspects, element_before_snapshot);
+		}
 
 		let {preview_controller} = mirror_element;
 		preview_controller.updateAll(mirror_element);

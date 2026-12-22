@@ -264,6 +264,18 @@ function membersOf(id: UUID): Group[] {
 	if (!id) return [];
 	return Group.all.filter(group => linkId(group) === id);
 }
+/** 一次遍历建立当前成员表，保留 Group.all 的顺序。结构变更后必须重新取。 */
+function indexMembers(): Map<UUID, Group[]> {
+	let index = new Map<UUID, Group[]>();
+	for (let group of Group.all) {
+		let id = linkId(group);
+		if (!id) continue;
+		let members = index.get(id);
+		if (members) members.push(group);
+		else index.set(id, [group]);
+	}
+	return index;
+}
 /** 节点所属成员：最近的带链接 id 的祖先组（含自身） */
 function memberRootOf(node: OutlinerNode): Group | undefined {
 	let current: OutlinerNode | 'root' = node;
@@ -468,11 +480,11 @@ export const SmartCopyGroup = {
 	},
 
 	/** 本次编辑是否允许同步组级属性（镜像翻转/已断开属性链接时为 false，供镜像建模的祖先同步跳过） */
-	groupSyncEnabled(node?: OutlinerNode): boolean {
+	groupSyncEnabled(node?: OutlinerNode, index?: Map<UUID, Group[]>): boolean {
 		if (this.group_flip) return false;
 		// 反馈#393：传了节点就按「它所在的那条链接」判定；多条独立链接并存时互不牵连。
 		// 不传时退回编辑级布尔（历史调用口径）。
-		return node ? this.linkAttrsLinked(node) : this.edit_attrs_linked;
+		return node ? this.linkAttrsLinked(node, index) : this.edit_attrs_linked;
 	},
 
 	/**
@@ -500,9 +512,9 @@ export const SmartCopyGroup = {
 	 *
 	 * 同一链接内部成员状态不一致（部分断开）时按「整条不链接」处理。
 	 */
-	linkContentLinked(id: UUID): boolean {
+	linkContentLinked(id: UUID, index?: Map<UUID, Group[]>): boolean {
 		if (!id) return this.edit_attrs_linked;
-		let members = membersOf(id);
+		let members = index?.get(id) ?? membersOf(id);
 		return members.length ? members.every(member => attrsLinked(member)) : this.edit_attrs_linked;
 	},
 
@@ -511,10 +523,10 @@ export const SmartCopyGroup = {
 	 * 原先用一个编辑级的全局布尔，任一链接断开就把整次编辑标成「属性未链接」，于是同时存在
 	 * 多条独立链接时，其它仍连着的链接也一起失效（实测 2 / R6）。
 	 */
-	linkAttrsLinked(node: OutlinerNode): boolean {
+	linkAttrsLinked(node: OutlinerNode, index?: Map<UUID, Group[]>): boolean {
 		let root = memberRootOf(node);
 		if (!root) return this.edit_attrs_linked;
-		return this.linkContentLinked(linkId(root));
+		return this.linkContentLinked(linkId(root), index);
 	},
 
 	/** 该组所在链接的全部成员（旧工程的成对 `smart_mirror` 在这里就地迁移成链接 id） */
@@ -534,13 +546,14 @@ export const SmartCopyGroup = {
 	},
 
 	/** 与 node 结构位置相同的其它成员节点（不含自身） */
-	equivalents(node: OutlinerNode): OutlinerNode[] {
+	equivalents(node: OutlinerNode, index?: Map<UUID, Group[]>): OutlinerNode[] {
 		let root = memberRootOf(node);
 		if (!root) return [];
 		let path = nodePath(node, root);
 		if (!path) return [];
 		let result: OutlinerNode[] = [];
-		for (let member of membersOf(linkId(root))) {
+		let id = linkId(root);
+		for (let member of index?.get(id) ?? membersOf(id)) {
 			if (member === root) continue;
 			let target = nodeAtPath(member, path);
 			if (target) result.push(target);
@@ -562,7 +575,28 @@ export const SmartCopyGroup = {
 	 * 因此结构变化必须在各成员上以相同下标重放，路径才会继续对齐：这份快照给出
 	 * 「编辑前各节点在哪」，finishEdit 据此判断哪些是新节点、哪些被拖动过。
 	 */
-	recordEditState(aspects: UndoAspects) {
+	recordEditState(aspects: UndoAspects, index_by_link: Map<UUID, Group[]>) {
+		// 本次编辑涉及的链接 id：候选节点所在的成员根；结构编辑（大纲拖放/删除）在编辑前
+		// 还不知道节点会被拖进哪个成员，因此把当前所有链接都记下来（反馈#305 复报第 4 轮①：
+		// 从组外把元素拖进复制组时，源节点原本不在任何成员里，只看候选节点会漏掉目标链接）。
+		let link_ids = new Set<UUID>();
+		let add_node = (node: OutlinerNode) => {
+			if (!(node instanceof OutlinerNode)) return;
+			let root = memberRootOf(node);
+			if (root) link_ids.add(linkId(root));
+		};
+		(aspects.elements ?? []).forEach(add_node);
+		(aspects.groups ?? []).forEach(add_node);
+		if (aspects.group) add_node(aspects.group);
+		(Outliner.selected ?? []).forEach(add_node);
+		Group.all.forEach(group => {
+			if (group.selected) add_node(group);
+		});
+		if (aspects.outliner) {
+			for (let id of index_by_link.keys()) link_ids.add(id);
+		}
+		if (!link_ids.size) return;
+
 		this.edit_links = new Map();
 		this.pre_paths = new Map();
 		this.pre_roots = new Map();
@@ -575,29 +609,9 @@ export const SmartCopyGroup = {
 		this.created_nodes = new Set();
 		this.created_pairs = new Map();
 		this.edit_attrs_linked = true;
-		if (typeof Group == 'undefined' || !Group.all.length) return;
-		// 本次编辑涉及的链接 id：候选节点所在的成员根；结构编辑（大纲拖放/删除）在编辑前
-		// 还不知道节点会被拖进哪个成员，因此把当前所有链接都记下来（反馈#305 复报第 4 轮①：
-		// 从组外把元素拖进复制组时，源节点原本不在任何成员里，只看候选节点会漏掉目标链接）。
-		let link_ids = new Set<UUID>();
-		let add_node = (node: OutlinerNode) => {
-			if (!(node instanceof OutlinerNode)) return;
-			let root = memberRootOf(node);
-			if (root) link_ids.add(linkId(root));
-		};
-		(aspects.elements ?? []).forEach(add_node);
-		(aspects.groups ?? []).forEach(add_node);
-		(Outliner.selected ?? []).forEach(add_node);
-		Group.all.forEach(group => {
-			if (group.selected) add_node(group);
-		});
-		if (aspects.outliner) {
-			Group.all.forEach(group => {
-				if (linkId(group)) link_ids.add(linkId(group));
-			});
-		}
 		for (let id of link_ids) {
-			let members = membersOf(id);
+			let members = index_by_link.get(id);
+			if (!members) continue;
 			this.edit_links.set(id, members);
 			this.recordMemberOrigins(members);
 			if (!members.every(member => attrsLinked(member))) this.edit_attrs_linked = false;
@@ -1281,46 +1295,48 @@ export const SmartCopyGroup = {
 		}
 	},
 
-	initEdit(aspects: UndoAspects) {
-		// 上一次编辑残留的翻转标记不能带到这一条
+	// 取消编辑不会触发 finish_edit，下一次 init_edit 也必须清理上一条的所有临时状态。
+	resetEditState() {
+		this.edited_elements = null;
+		this.edited_groups = null;
+		this.edited_names = null;
 		this.group_flip = false;
-		// 本模块自己的操作（suspended）与显示/画笔类编辑（syncSkipEdit）都不记录同步状态：
-		// 两者都不改模型结构，记下来只会污染 undo 快照。
-		if (this.suspended || syncSkipEdit(aspects)) {
-			this.edited_elements = null;
-			this.edited_groups = null;
-			this.edited_names = null;
-			this.edit_links = null;
-			this.pre_paths = null;
-			this.pre_roots = null;
-			this.pre_root_origins = null;
-			this.pre_root_transforms = null;
-			this.pre_content_ranges = null;
-			this.mirror_specs = null;
-			this.pre_index = null;
-			this.created_nodes = null;
-			this.created_pairs = null;
-			this.pre_snapshots = null;
-			this.edit_attrs_linked = true;
-			return;
+		this.edit_links = null;
+		this.pre_paths = null;
+		this.pre_roots = null;
+		this.pre_root_origins = null;
+		this.pre_root_transforms = null;
+		this.pre_content_ranges = null;
+		this.mirror_specs = null;
+		this.pre_group_transforms = null;
+		this.pre_index = null;
+		this.created_nodes = null;
+		this.created_pairs = null;
+		this.pre_snapshots = null;
+		this.edit_attrs_linked = true;
+	},
+
+	initEdit(aspects: UndoAspects) {
+		this.resetEditState();
+		if (this.suspended || syncSkipEdit(aspects) || typeof Group == 'undefined') return;
+		// 清掉上一次编辑留下的标记，避免跨编辑误跳过/误同步
+		for (let uuid in MirrorModeling.cached_elements) {
+			if (MirrorModeling.cached_elements[uuid]?.smart_pair) delete MirrorModeling.cached_elements[uuid];
 		}
-		if (typeof Group == 'undefined' || !Group.all.length) return;
+		// 普通工程不扫描全部选中元素。结构编辑仍记录所有链接，涵盖从组外拖入的节点。
+		let members = indexMembers();
+		if (!members.size) return;
+		this.recordEditState(aspects, members);
+		if (!this.edit_links?.size) return;
 		this.pre_snapshots = {elements: [], groups: []};
 		// aspects 里的数组可能正是「活选区」本身（`mirrorSelected` 传的是 Outliner.selected）。
 		// 下面登记对侧节点时不再往这些数组里写，所以不必再换引用：上游存在「initEdit 先传空
 		// 数组、之后向同一个数组 push」的用法（元素复制 `Duplicate elements`），换引用会让
 		// 那些新节点丢失在 undo 之外（反馈#325：撤销后方块掉回根目录）。
-		// 清掉上一次编辑留下的标记，避免跨编辑误跳过/误同步
-		for (let uuid in MirrorModeling.cached_elements) {
-			if (MirrorModeling.cached_elements[uuid]?.smart_pair) delete MirrorModeling.cached_elements[uuid];
-		}
 		// 用户实际编辑的节点（在把副本注入 aspects 之前记录，用于识别「两侧同时被编辑」）
 		this.edited_elements = new Set((aspects.elements ?? []).map(element => element.uuid));
 		this.edited_groups = new Set((aspects.groups ?? []).map(group => group.uuid));
 		this.edited_names = new Map((aspects.groups ?? []).map(group => [group.uuid, group.name]));
-		// 结构快照与属性链接状态（复报第 1、2 点）：必须在任何同步注入之前记录
-		this.recordEditState(aspects);
-		if (!Group.all.some(group => linkId(group))) return;
 		// 本条编辑可能连带删除副本，先把「编辑前」的树补进 pre 快照，
 		// 否则撤销时 Outliner.loadJSON 没有位置挂回被删子树
 		Undo.current_save.outliner ??= Outliner.toJSON();
@@ -1337,7 +1353,7 @@ export const SmartCopyGroup = {
 			for (let element of aspects.elements.slice()) {
 				// 反馈#393（复报口径回退）：断开属性链接后**元素仍然同步**——配对与 pre 快照照常登记，
 				// 仅成员根自身的变换在 finishEdit 里被拦下。
-				let counterparts = this.equivalents(element).filter(node => node instanceof OutlinerElement) as OutlinerElement[];
+				let counterparts = this.equivalents(element, members).filter(node => node instanceof OutlinerElement) as OutlinerElement[];
 				if (!counterparts.length) continue;
 				let cached = MirrorModeling.cached_elements[element.uuid] ??= {} as MirrorModelingCachedData;
 				cached.counterpart = counterparts[0];
@@ -1359,7 +1375,7 @@ export const SmartCopyGroup = {
 				// 改写，因此必须照常登记它的配对与 pre 快照，否则撤销后对侧子组回不到原值。
 				// 只跳过断链的成员根自身。
 				if (memberRootOf(group) === group && !this.linkAttrsLinked(group)) continue;
-				let counterparts = this.equivalents(group).filter(node => node instanceof Group) as Group[];
+				let counterparts = this.equivalents(group, members).filter(node => node instanceof Group) as Group[];
 				if (!counterparts.length) continue;
 				let cached = MirrorModeling.cached_elements[group.uuid] ??= {} as MirrorModelingCachedData;
 				cached.counterpart = counterparts[0] as unknown as OutlinerElement;
@@ -1377,6 +1393,10 @@ export const SmartCopyGroup = {
 	},
 
 	finishEdit(aspects: UndoAspects) {
+		if (this.suspended || !this.edit_links?.size) {
+			this.resetEditState();
+			return;
+		}
 		let edited_elements = this.edited_elements ?? new Set<UUID>();
 		let edited_groups = this.edited_groups ?? new Set<UUID>();
 		let edited_names = this.edited_names ?? new Map<UUID, string>();
@@ -1391,23 +1411,6 @@ export const SmartCopyGroup = {
 		// `SmartCopyGroup.groupSyncEnabled()` 来决定是否顺带同步祖先组，这里提前清掉会让
 		// 翻转时的祖先组同步重新生效（反馈#305 第 5 点曾被它漏掉）；
 		// `edit_attrs_linked` 同理，断开属性链接后祖先组的枢轴/位移都不能再映射（复报第 1 点）。
-		if (this.suspended) {
-			this.group_flip = false;
-			this.edit_links = null;
-			this.pre_paths = null;
-			this.pre_roots = null;
-			this.pre_root_origins = null;
-			this.pre_root_transforms = null;
-			this.pre_content_ranges = null;
-			this.mirror_specs = null;
-			this.pre_group_transforms = null;
-			this.pre_index = null;
-			this.created_nodes = null;
-			this.created_pairs = null;
-			this.pre_snapshots = null;
-			this.edit_attrs_linked = true;
-			return;
-		}
 		let changed = false;
 
 		// 反馈#305 后续①②：gizmo 拖动组节点时 undo aspects 里只有 elements/outliner，没有 groups，
@@ -1426,15 +1429,19 @@ export const SmartCopyGroup = {
 		// 保证随后按「下标路径」配对做几何同步时两侧结构已经对齐。
 		changed = this.syncStructure(aspects, edited_elements, edited_groups) || changed;
 
-		if (aspects.elements) {
+		if (aspects.elements?.length) {
+			// 增删、解除链接可能改变成员，不能复用编辑前的成员表。
+			let members = indexMembers();
+			let batch = {members, mirrored: new Set<OutlinerElement>()};
 			for (let element of aspects.elements.slice()) {
 				// 断开属性链接后，元素的映射和删除仍同步。
-				if (!Outliner.elements.includes(element)) {
+				if (OutlinerNode.uuids[element.uuid] !== element) {
 					// 源被删除：其它成员的同一位置节点一起删除（副本同样进 undo，可一起撤销）
 					for (let counterpart of this.equivalents(element)) {
 						if (!(counterpart instanceof OutlinerElement) || !Outliner.elements.includes(counterpart)) continue;
 						MirrorModeling.insertElementIntoUndo(counterpart, aspects, counterpart.getUndoCopy(aspects));
 						counterpart.remove();
+						batch.mirrored.delete(counterpart);
 						// post 快照不记录被删副本，否则 redo 不会重新删除它
 						aspects.elements = aspects.elements.filter(node => node !== counterpart);
 						changed = true;
@@ -1449,12 +1456,12 @@ export const SmartCopyGroup = {
 				// 反馈#393 / A1+A2：两条判定都改成按「元素所在的这条链接」来做——
 				// ① 链接是否断开按该链接自己的成员判定，不再被其它链接的断开拖累；
 				// ② 是不是组级编辑按「成员根本次自身变换是否真的变了」判定，而不是「它被选中」。
-				if (element_root && !this.linkAttrsLinked(element) && root_changed_links.has(linkId(element_root))) continue;
+				if (element_root && root_changed_links.has(linkId(element_root)) && !this.linkAttrsLinked(element, members)) continue;
 				// 后续②：属性链接断开时移动成员根属于组级操作，整棵成员（含块与子组）都不再映射，
 				// 否则对侧的块会单独跑到镜像位置、在没动的组里错位（用户看到的「对面子组跟着动」）。
 				if (element_root && frozen_members.has(element_root.uuid)) continue;
 				if (!MirrorModeling.cached_elements[element.uuid]?.smart_pair) continue;
-				for (let counterpart of this.equivalents(element)) {
+				for (let counterpart of this.equivalents(element, members)) {
 					if (!(counterpart instanceof OutlinerElement) || counterpart === element) continue;
 					// 两侧都被用户编辑时各自镜像自己的改动，不再交叉同步（否则会翻两次）
 					if (edited_elements.has(counterpart.uuid)) continue;
@@ -1474,9 +1481,14 @@ export const SmartCopyGroup = {
 						}
 					}
 					MirrorModeling.cached_elements[element.uuid].mirror_centers = centers;
-					MirrorModeling.createClone(element, aspects);
+					MirrorModeling.createClone(element, aspects, batch);
 					changed = true;
 				}
+			}
+			// post 只在批次末尾合并一次，保留输入顺序与活选区，避免为每块复制不断变长的数组。
+			if (batch.mirrored.size) {
+				for (let element of aspects.elements) batch.mirrored.delete(element);
+				if (batch.mirrored.size) aspects.elements = [...aspects.elements, ...batch.mirrored];
 			}
 		}
 
@@ -1595,9 +1607,12 @@ export const SmartCopyGroup = {
 		// 重做时会被当成待删除节点——幸存组里的块跟着一起消失。
 		let pre_snapshots = this.pre_snapshots;
 		if (pre_snapshots) {
-			for (let element of pre_snapshots.elements) {
-				if (isInTree(element) && aspects.elements && !aspects.elements.includes(element)) {
-					aspects.elements.safePush(element);
+			if (aspects.elements && pre_snapshots.elements.length) {
+				let recorded = new Set(aspects.elements);
+				for (let element of pre_snapshots.elements) {
+					if (recorded.has(element) || !isInTree(element)) continue;
+					recorded.add(element);
+					aspects.elements.push(element);
 				}
 			}
 			for (let group of pre_snapshots.groups) {
@@ -1611,20 +1626,7 @@ export const SmartCopyGroup = {
 			Canvas.updateAllBones();
 			updateSelection();
 		}
-		this.group_flip = false;
-		this.edit_links = null;
-		this.pre_paths = null;
-		this.pre_roots = null;
-		this.pre_root_origins = null;
-		this.pre_root_transforms = null;
-		this.pre_content_ranges = null;
-		this.mirror_specs = null;
-		this.pre_group_transforms = null;
-		this.pre_index = null;
-		this.created_nodes = null;
-		this.created_pairs = null;
-		this.pre_snapshots = null;
-		this.edit_attrs_linked = true;
+		this.resetEditState();
 	},
 
 	/**
