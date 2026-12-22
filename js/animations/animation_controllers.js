@@ -1234,6 +1234,7 @@ export class AnimationController extends AnimationItem {
 		return this.playing;
 	}
 	showContextMenu(event) {
+		Prop.active_panel = 'animations';
 		if (!this.selected && !this.multi_selected) {
 			AnimationItem.all.forEach(a => { if (a.multi_selected) a.multi_selected = false; });
 			AnimationItem.last_selected = this;
@@ -1349,7 +1350,7 @@ export class AnimationController extends AnimationItem {
 	AnimationController.selected = null;
 	AnimationController.prototype.menu = new Menu([
 		new MenuSeparator('copypaste'),
-		'copy',
+		AnimationItem.getCopyAction,
 		'paste',
 		'duplicate',
 		new MenuSeparator('manage'),

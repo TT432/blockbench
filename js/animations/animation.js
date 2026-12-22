@@ -863,8 +863,11 @@ export const BBAnimation = Animation;
 		let index = order.indexOf(animation);
 		return index > 0 ? order[index - 1] : null;
 	}
+	AnimationItem.getCopyAction = function() {
+		return Condition(BarItems.copy_selected_animations.condition) ? BarItems.copy_selected_animations : BarItems.copy;
+	}
 	Animation.prototype.menu = new Menu([
-		'copy',
+		AnimationItem.getCopyAction,
 		'paste',
 		'duplicate',
 		new MenuSeparator('settings'),
@@ -1045,7 +1048,64 @@ Animation.getPortableCopy = function(animation) {
 	}
 	return copy;
 }
+function getPortableController(controller) {
+	let copy = controller.getUndoCopy();
+	delete copy.uuid;
+	delete copy.path;
+	delete copy.saved;
+	return copy;
+}
+
+// #446：普通复制和右键菜单共用同一选区，包含当前激活项，不按分组扩选。
+function copySelectedAnimations() {
+	if (!Settings.get('community_animation_list_multi_select')) return;
+	let items = AnimationItem.getMultiSelected();
+	if (items.length < 2) return;
+
+	let animations = [], animation_controllers = [];
+	for (let item of items) {
+		let is_animation = item instanceof Animation;
+		let copy = is_animation ? Animation.getPortableCopy(item) : getPortableController(item);
+		// 仅用于粘贴后重连控制器，新条目不继承原工程的身份。
+		copy.source_uuid = item.uuid;
+		if (is_animation) {
+			for (let key in copy.animators) {
+				copy.animators[key].keyframes?.forEach(frame => delete frame.uuid);
+			}
+			animations.push(copy);
+		} else {
+			animation_controllers.push(copy);
+		}
+	}
+	writeAnimationGroup({type: 'animation_group', group_kind: 'selection', animations, animation_controllers});
+	return true;
+}
+
+function relinkPastedControllers(controllers, pasted) {
+	let items = AnimationItem.all;
+	for (let controller of controllers) {
+		let state_ids = new Map(controller.states.map(state => [state.uuid, guid()]));
+		controller.initial_state = state_ids.get(controller.initial_state) || '';
+		for (let state of controller.states) {
+			state.uuid = state_ids.get(state.uuid);
+			for (let transition of state.transitions) {
+				transition.uuid = guid();
+				transition.target = state_ids.get(transition.target) || '';
+			}
+			for (let entry of state.animations) {
+				entry.uuid = guid();
+				// 同批新副本优先。同工程未复制的引用仍用原项，跨工程按短名匹配。
+				let target = pasted.get(entry.animation) || items.find(item => item.uuid == entry.animation)
+					|| items.find(item => item != controller && item.getShortName() == entry.key);
+				entry.animation = target?.uuid || '';
+				if (target) entry.key = target.getShortName();
+			}
+		}
+	}
+}
+
 Clipbench.setAnimation = function() {
+	if (copySelectedAnimations()) return;
 	if (!Animation.selected && !AnimationController.selected) return;
 	// 反馈#266：动画走可移植序列化（getUndoCopy 里没有 type 字段，不能靠 type 判定）。
 	Clipbench.animation = AnimationItem.selected instanceof Animation
@@ -1066,17 +1126,9 @@ Animation.getPortableGroup = function(group_key, group_kind) {
 	let animations = Animation.all
 		.filter(animation => (is_file_group ? (animation.path || '') : (animation.group_name || '')) == group_key)
 		.map(animation => Animation.getPortableCopy(animation));
-	let animation_controllers = [];
-	if (is_file_group) {
-		AnimationController.all.filter(controller => (controller.path || '') == group_key).forEach(controller => {
-			// 与动画同样处理：去掉本工程的身份与文件路径，粘贴时落到目标工程的「未保存」组
-			let copy = controller.getUndoCopy();
-			delete copy.uuid;
-			delete copy.path;
-			delete copy.saved;
-			animation_controllers.push(copy);
-		});
-	}
+	let animation_controllers = is_file_group
+		? AnimationController.all.filter(controller => (controller.path || '') == group_key).map(getPortableController)
+		: [];
 	if (!animations.length && !animation_controllers.length) return null;
 	let label;
 	if (is_file_group) {
@@ -1094,7 +1146,9 @@ Animation.getPortableGroup = function(group_key, group_kind) {
 	};
 }
 Clipbench.setAnimationGroup = function(group_key, group_kind) {
-	let payload = Animation.getPortableGroup(group_key, group_kind);
+	writeAnimationGroup(Animation.getPortableGroup(group_key, group_kind));
+}
+function writeAnimationGroup(payload) {
 	if (!payload) return;
 	Clipbench.last_copied = Clipbench.types.animation;
 	Clipbench.animation = payload;
@@ -1120,20 +1174,25 @@ Clipbench.pasteAnimation = function() {
 		let payload = Clipbench.animation;
 		let animations = [];
 		let animation_controllers = [];
-		let is_custom_group = Format.animation_grouping == 'custom' && payload.group_kind != 'file';
+		let is_selection = payload.group_kind == 'selection';
+		if (is_selection && !Settings.get('community_animation_list_multi_select')) return;
+		let pasted = is_selection ? new Map() : null;
+		let is_custom_group = Format.animation_grouping == 'custom' && payload.group_kind == 'custom';
 		Undo.initEdit({animations, animation_controllers});
 		(payload.animations || []).forEach(data => {
 			let animation = new Animation(data).add(false);
 			if (is_custom_group) animation.group_name = payload.group_name;
 			if (Format.animation_files) animation.saved = false;
-			animation.createUniqueName();
+			pasted?.set(data.source_uuid, animation);
 			animations.push(animation);
 		});
 		(payload.animation_controllers || []).forEach(data => {
 			let animation_controller = new AnimationController(data).add(false);
 			if (Format.animation_files) animation_controller.saved = false;
+			pasted?.set(data.source_uuid, animation_controller);
 			animation_controllers.push(animation_controller);
 		});
+		if (is_selection && animation_controllers.length) relinkPastedControllers(animation_controllers, pasted);
 		Undo.finishEdit('Paste animation group');
 		return;
 	}
@@ -1251,6 +1310,13 @@ new ValidatorCheck('unused_animators', {
 })
 
 BARS.defineActions(function() {
+	new Action('copy_selected_animations', {
+		icon: 'content_copy',
+		category: 'animation',
+		condition: () => Animator.open && Prop.active_panel == 'animations' &&
+			Settings.get('community_animation_list_multi_select') && AnimationItem.getMultiSelected().length > 1,
+		click: copySelectedAnimations,
+	})
 	new NumSlider('slider_animation_length', {
 		category: 'animation',
 		condition: () => Animator.open && Animation.selected,

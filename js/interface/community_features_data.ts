@@ -572,9 +572,9 @@ export const COMMUNITY_FEATURES: CommunityFeature[] = [
 		area: '动画模式',
 		kind: '新增',
 		entry: '动画面板 动画列表 Ctrl/Shift 点击',
-		summary: '多选动画后批量删除、卸载、调序。',
+		summary: '按住 Ctrl 或 Shift 多选，按 Ctrl+C 或右键复制所选动画，再到目标工程的动画列表按 Ctrl+V，整批粘贴可一次撤销。也可批量删除、卸载和调序。',
 		compare: '原版 Ctrl/Shift 点击等同普通点击。',
-		toggle: '设置 → 社区版功能 → 动画 → 动画列表多选',
+		toggle: '设置 → 社区版功能 → 动画 → 动画列表多选（默认关）',
 	},
 	{
 		id: 'playhead_keep_on_reselect',

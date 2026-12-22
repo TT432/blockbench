@@ -140,7 +140,7 @@ export const Clipbench = {
 			try {
 				let data = JSON.parse(clipboard.readHTML());
 				if (data && data.type === 'keyframes' && data.content && data.content.length) return 'keyframe';
-				if (data && data.type === 'animation' && data.content) return 'animation';
+				if (data && (data.type === 'animation' || data.type === 'animation_group') && data.content) return 'animation';
 			} catch (err) {}
 			return null;
 		}
