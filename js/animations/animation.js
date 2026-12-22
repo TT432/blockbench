@@ -365,11 +365,19 @@ export class Animation extends AnimationItem {
 		this.menu.open(event, this);
 		return this;
 	}
+	static indexBoneNames() {
+		// 与 Group.all.find 的顺序相同，忽略大小写，重名取首个。
+		let names = new Map();
+		for (let group of Group.all) {
+			let name = group.name.toLowerCase();
+			if (!names.has(name)) names.set(name, group);
+		}
+		return names;
+	}
 	setScopeFromAnimators() {
 		for (let uuid in this.animators) {
-			if (!this.animators[uuid].keyframes.length) continue;
-			let group = Group.all.find(g => g.uuid == uuid);
-			if (group?.scope) {
+			let group = OutlinerNode.uuids[uuid];
+			if (group instanceof Group && group.scope && this.animators[uuid].keyframes.length) {
 				this.scope = group.scope;
 				return this.scope;
 			}
@@ -493,14 +501,11 @@ export class Animation extends AnimationItem {
 		}
 	}
 	calculateSnappingFromKeyframes() {
-		let timecodes = [];
-		for (var key in this.animators) {
-			let animator = this.animators[key];
-			animator.keyframes.forEach(kf => {
-				timecodes.safePush(kf.time);
-			})
+		let timecodes = new Set();
+		for (let key in this.animators) {
+			for (let kf of this.animators[key].keyframes) timecodes.add(kf.time);
 		}
-		if (timecodes.length > 1) {
+		if (timecodes.size > 1) {
 			for (var i = 10; i <= 100; i++) {
 				let works = true;
 				for (var timecode of timecodes) {
@@ -1260,13 +1265,7 @@ Clipbench.pasteAnimation = function() {
 		Undo.initEdit({animations, animation_controllers});
 		// 同批动画共享目标骨骼索引，按原先 find 的规则优先选择第一个同名组。
 		// 每次粘贴重新取当前工程，避免改名、撤销或切换工程后绑定到旧节点。
-		let bone_names = new Map();
-		if (payload.animations?.length) {
-			for (let group of Group.all) {
-				let name = group.name.toLowerCase();
-				if (!bone_names.has(name)) bone_names.set(name, group);
-			}
-		}
+		let bone_names = payload.animations?.length ? Animation.indexBoneNames() : null;
 		(payload.animations || []).forEach(data => {
 			let animation = new Animation(data, bone_names).add(false);
 			if (is_custom_group) animation.group_name = payload.group_name;

@@ -235,10 +235,13 @@ export const animation_codec = new AnimationCodec('bedrock', {
 					}
 					// #88：赋值扫描在文件级完成（loadFile 开头），这里直接引用
 					let assigned_variables = file_assigned_variables;
+					// 仅在当前动画内复用。load_animation 回调可以在导入下一段前改名或添加分组。
+					let bone_names = Object.keys(a.bones).length > 1 ? Animation.indexBoneNames() : null;
 					for (var bone_name in a.bones) {
 						var b = a.bones[bone_name]
 						let lowercase_bone_name = bone_name.toLowerCase();
-						var group = Group.all.find(group => group.name.toLowerCase() == lowercase_bone_name)
+						let group = bone_names ? bone_names.get(lowercase_bone_name)
+							: Group.all.find(group => group.name.toLowerCase() == lowercase_bone_name);
 						let uuid = group ? group.uuid : guid();
 
 						var ba = new BoneAnimator(uuid, animation, bone_name);
