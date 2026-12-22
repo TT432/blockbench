@@ -1049,6 +1049,73 @@ function getPortableController(controller) {
 	return copy;
 }
 
+// #441：先按与单项重命名相同的文件边界分配名称。预览与确认共用计划，
+// 基岩版逐条保存会删除旧文件键，因此已落盘的键即使在同一批中也只能由原动画复用。
+Animation.planBulkRename = function(rows, form) {
+	if (!Settings.get('community_scoped_bulk_rename')) return [];
+	let base = (form.base_name || '').trim();
+	let affix = form.affix || '';
+	if (form.mode == 'replace' ? !base : !affix.trim()) return [];
+	let targets = new Set(rows.map(row => row.animation));
+	let files = new Map();
+	for (let animation of Animation.all) {
+		let file = animation.path || '';
+		if (!files.has(file)) files.set(file, {used: new Map(), next: new Map()});
+		let {used} = files.get(file);
+		if (!targets.has(animation)) used.set(animation.name, animation);
+		if (file && animation.saved_name) used.set(animation.saved_name, animation);
+	}
+	let changes = [];
+	rows.forEach(({animation, index}, i) => {
+		let name;
+		if (form.mode == 'replace') {
+			name = base.replace(/%+|\$+/g, token =>
+				((token[0] == '%' ? index : i) + 1).toDigitString(token.length));
+		} else {
+			name = form.mode == 'prefix' ? affix + animation.name : animation.name + affix;
+		}
+		let {used, next} = files.get(animation.path || '');
+		if (used.has(name) && used.get(name) !== animation) {
+			let stem = name.replace(/\d+$/, '');
+			let number = next.get(stem) || 2;
+			while (used.has(stem + number) && used.get(stem + number) !== animation) number++;
+			name = stem + number;
+			next.set(stem, number + 1);
+		}
+		used.set(name, animation);
+		if (animation.name != name) changes.push({animation, name});
+	});
+	return changes;
+}
+Animation.applyBulkRename = function(changes) {
+	if (!Settings.get('community_scoped_bulk_rename')) return;
+	if (!changes.length) return;
+	let names = new Map(changes.map(change => [change.animation.uuid, change]));
+	let links = [], controllers = [];
+	let aliases = Project.BedrockEntityManager?.client_entity?.description?.animations;
+	for (let controller of AnimationController.all) {
+		let start = links.length;
+		for (let state of controller.states) {
+			for (let entry of state.animations) {
+				let change = names.get(entry.animation);
+				if (!change) continue;
+				// 仅追随自动生成的短名。实体文件定义的别名、手填键及未解析的引用保持原样。
+				if (aliases?.[entry.key] == change.animation.name || entry.key != change.animation.name.split('.').last()) continue;
+				let key = change.name.split('.').last();
+				if (key && key != entry.key) links.push({entry, key});
+			}
+		}
+		if (links.length > start) controllers.push(controller);
+	}
+	Undo.initEdit({animation_names: changes.map(change => change.animation), animation_controllers: controllers});
+	for (let {animation, name} of changes) {
+		animation.name = name;
+		if (Format.animation_files) animation.saved = false;
+	}
+	for (let {entry, key} of links) entry.key = key;
+	Undo.finishEdit('Rename animations');
+}
+
 // #446：普通复制和右键菜单共用同一选区，包含当前激活项，不按分组扩选。
 function copySelectedAnimations() {
 	if (!Settings.get('community_animation_list_multi_select')) return;

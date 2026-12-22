@@ -497,6 +497,16 @@ export const COMMUNITY_FEATURES: CommunityFeature[] = [
 
 	// ── 动画模式 ─────────────────────────────────────────────
 	{
+		id: 'animation_bulk_rename',
+		name: '按范围批量重命名动画',
+		area: '动画模式',
+		kind: '新增',
+		entry: '动画模式 → 工具 → 批量重命名',
+		summary: '选择当前选中的动画、它们所在的动画组或文件，或整个工程的动画。可替换完整名称、添加前缀或后缀。% 按组内位置编号，$ 按匹配顺序编号，例如 walk_$$ 生成 walk_01、walk_02。确认前可查看数量和前三项改名预览。同文件重名会自动加序号，避开其他动画的已保存名称。自动更新控制器中关联的默认短名，保留自定义别名。整批可一次撤销。',
+		compare: '保留原有 F2 重命名。不会改动控制器名称、分组名或外部文件。',
+		toggle: 'community_scoped_bulk_rename',
+	},
+	{
 		id: 'timeline_click_seek',
 		name: '单击通道行移动播放头',
 		area: '动画模式',

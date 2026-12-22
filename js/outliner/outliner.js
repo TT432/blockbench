@@ -836,7 +836,9 @@ function applyBulkRename(nodes, kind, result) {
 // #441：按大纲顺序遍历一次。只以直接选中的分组为范围根，不把联选的子组当成根。
 function openScopedBulkRename() {
 	if (!Settings.get('community_scoped_bulk_rename')) return;
-	if (!Project || Format.id == 'skin' || !(Modes.edit || Modes.paint)) return;
+	if (!Project || Format.id == 'skin') return;
+	if (Modes.animate) return openAnimationBulkRename();
+	if (!(Modes.edit || Modes.paint)) return;
 	stopRenameOutliner();
 	let selected = new Set(Group.multi_selected);
 	let project = [], descendants = [];
@@ -897,6 +899,77 @@ function openScopedBulkRename() {
 			if (!nodes.length) return false;
 			return applyBulkRename(nodes, 'scoped', form);
 		},
+	}).show();
+}
+// #441：以动画面板的分组顺序编号，搜索和折叠不会缩小「整个工程」的范围。
+function openAnimationBulkRename() {
+	if (!Settings.get('community_scoped_bulk_rename')) return;
+	if (!Modes.animate || !Animation.all.length) return;
+	let project = Project;
+	let by_file = Format.animation_grouping == 'by_file';
+	let groups = new Map(), selected = new Set();
+	let multi = Settings.get('community_animation_list_multi_select');
+	for (let animation of Animation.all) {
+		let key = (by_file ? animation.path : animation.group_name) || '';
+		if (!groups.has(key)) groups.set(key, []);
+		groups.get(key).push(animation);
+		if (animation.selected || (multi && animation.multi_selected)) selected.add(animation);
+	}
+	let rows = [];
+	for (let [key, group] of groups) {
+		let in_group = (by_file || !!key) && group.some(animation => selected.has(animation));
+		group.forEach((animation, index) => rows.push({animation, index, in_group}));
+	}
+	let scopes = {selection: 'dialog.scoped_bulk_rename.animations'};
+	if (Format.animation_grouping != 'disabled') {
+		scopes.group = by_file ? 'dialog.scoped_bulk_rename.files' : 'dialog.scoped_bulk_rename.groups';
+	}
+	scopes.project = 'dialog.scoped_bulk_rename.project';
+	let count = Interface.createElement('div', {class: 'small_text'});
+	let preview = Interface.createElement('div');
+	function plan(form) {
+		let targets = rows.filter(row => form.scope == 'project'
+			|| (form.scope == 'group' ? row.in_group : selected.has(row.animation)));
+		let changes = Animation.planBulkRename(targets, form);
+		return {targets, changes};
+	}
+	let fields = bulkRenameFields('');
+	fields.base_name.description = 'dialog.scoped_bulk_rename.numbering';
+	new Dialog({
+		id: 'scoped_bulk_rename',
+		title: 'dialog.scoped_bulk_rename.animation_title',
+		width: 540, form_first: true,
+		form: {
+			scope: {
+				label: 'dialog.scoped_bulk_rename.scope', type: 'inline_select',
+				value: selected.size || AnimationItem.selected ? 'selection' : 'project',
+				options: scopes,
+			},
+			...fields,
+		},
+		lines: [count, preview],
+		onOpen() {
+			this.onFormChange(this.getFormResult());
+		},
+		onFormChange(form) {
+			let {targets, changes} = plan(form);
+			count.textContent = tl('dialog.scoped_bulk_rename.animation_count', [targets.length, changes.length]);
+			preview.replaceChildren();
+			for (let {animation, name} of changes.slice(0, 3)) {
+				let row = Interface.createElement('div');
+				row.textContent = animation.name + ' → ' + name;
+				row.style.overflowWrap = 'anywhere';
+				preview.append(row);
+			}
+			this.object.querySelector('.confirm_btn').disabled = !changes.length;
+		},
+		onConfirm(form) {
+			if (!Settings.get('community_scoped_bulk_rename')) return;
+			if (Project !== project || !Modes.animate) return;
+			let {changes} = plan(form);
+			if (!changes.length) return false;
+			Animation.applyBulkRename(changes);
+		}
 	}).show();
 }
 export function stopRenameOutliner(save) {
@@ -1240,8 +1313,8 @@ BARS.defineActions(function() {
 	new Action('scoped_bulk_rename', {
 		icon: 'drive_file_rename_outline',
 		category: 'edit',
-		condition: () => Settings.get('community_scoped_bulk_rename') && (Modes.edit || Modes.paint)
-			&& Format.id != 'skin' && Outliner.root.length > 0,
+		condition: () => Settings.get('community_scoped_bulk_rename') && Format.id != 'skin'
+			&& (Modes.animate ? Animation.all.length > 0 : (Modes.edit || Modes.paint) && Outliner.root.length > 0),
 		click: openScopedBulkRename,
 	});
 	new Action('add_element', {

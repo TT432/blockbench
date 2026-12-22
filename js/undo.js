@@ -485,6 +485,11 @@ UndoSystem.save = class {
 			}
 		}
 
+		// #441：批量改名只需保留名称和保存状态，避免复制所有轨道并重建关键帧。
+		if (aspects.animation_names) {
+			this.animation_names = aspects.animation_names.map(({uuid, name, saved, saved_name}) =>
+				({uuid, name, saved, saved_name}));
+		}
 		if (aspects.animations) {
 			this.animations = {}
 			aspects.animations.forEach(a => {
@@ -913,6 +918,16 @@ UndoSystem.save = class {
 		}
 
 
+		if (this.animation_names) {
+			// 原子恢复整批名称，不能逐个调用 add/createUniqueName 占用下一项的原名。
+			let animations = new Map(Animator.animations.map(animation => [animation.uuid, animation]));
+			for (let data of this.animation_names) {
+				let animation = animations.get(data.uuid);
+				if (!animation) continue;
+				animation.name = data.name;
+				if (Format.animation_files) animation.saved = data.saved && data.saved_name == animation.saved_name;
+			}
+		}
 		if (this.animations) {
 			for (var uuid in this.animations) {
 
