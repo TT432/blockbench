@@ -274,10 +274,17 @@ export class Animation extends AnimationItem {
 		this.select();
 		Undo.finishSelection('Select animation')
 	}
+	initLengthEdit() {
+		// 只修改时长的本地操作无须复制所有轨道。协作会话保留完整快照协议。
+		Undo.initEdit({animations: [this], animation_length_only: !Project.EditSession});
+	}
 	setLength(len = this.length) {
 		if (!Number.isFinite(len)) return;
 		this.length = 0;
 		this.length = Math.max(len, this.getMaxLength());
+		this.updateLengthUI();
+	}
+	updateLengthUI() {
 		if (Animation.selected == this) {
 			Timeline.vue._data.animation_length = this.length;
 			BarItems.slider_animation_length.update()
@@ -1412,7 +1419,7 @@ BARS.defineActions(function() {
 			Animation.selected.setLength(modify(Animation.selected.length))
 		},
 		onBefore: function() {
-			Undo.initEdit({animations: [Animation.selected]});
+			Animation.selected.initLengthEdit();
 		},
 		onAfter: function() {
 			Undo.finishEdit('Change animation length')
@@ -1424,7 +1431,7 @@ BARS.defineActions(function() {
 		condition: {modes: ['animate'], method: () => Animation.selected},
 		keybind: new Keybind({ctrl: true, key: 35}),
 		click: function () {
-			Undo.initEdit({animations: [Animation.selected]});
+			Animation.selected.initLengthEdit();
 			Animation.selected.setLength(Timeline.time);
 			Undo.finishEdit('Set animation length');
 		}

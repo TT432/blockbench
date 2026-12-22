@@ -490,7 +490,10 @@ UndoSystem.save = class {
 			this.animation_names = aspects.animation_names.map(({uuid, name, saved, saved_name}) =>
 				({uuid, name, saved, saved_name}));
 		}
-		if (aspects.animations) {
+		if (aspects.animation_length_only && aspects.animations?.length === 1) {
+			let {uuid, length, saved, selected} = aspects.animations[0];
+			this.animation_length = {uuid, length, saved, selected};
+		} else if (aspects.animations) {
 			this.animations = {}
 			aspects.animations.forEach(a => {
 				scope.animations[a.uuid] = a.getUndoCopy();
@@ -926,6 +929,17 @@ UndoSystem.save = class {
 				if (!animation) continue;
 				animation.name = data.name;
 				if (Format.animation_files) animation.saved = data.saved && data.saved_name == animation.saved_name;
+			}
+		}
+		if (this.animation_length) {
+			let {uuid, length, saved, selected} = this.animation_length;
+			let animation = Undo.getItemByUUID(Animator.animations, uuid);
+			if (animation && Number.isFinite(length)) {
+				// 还原已保存的时长，不重新套用编辑时的下限。基岩动画可用 0 表示未指定。
+				animation.length = length;
+				if (Format.animation_files) animation.saved = saved;
+				if (selected) animation.select();
+				animation.updateLengthUI();
 			}
 		}
 		if (this.animations) {

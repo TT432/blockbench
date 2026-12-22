@@ -438,7 +438,7 @@ export const Timeline = {
 
 				if (Animation.selected) {
 					Timeline.dragging_endbracket = true;
-					Undo.initEdit({animations: [Animation.selected]});
+					Animation.selected.initLengthEdit();
 				} else {
 					Blockbench.showQuickMessage('message.no_animation_selected');
 				}
