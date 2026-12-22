@@ -293,27 +293,23 @@ export class Keyframe {
 		let curve = new THREE.CubicBezierCurve(...vectors);
 		let time = before.time + (after.time - before.time) * alpha;
 
-		let points = curve.getPoints(200);
-		let closest;
-		let closest_diff = Infinity;
-		points.forEach(point => {
+		// 与 getPoints(200) 使用相同的 201 个采样位置，等距时保留先出现的点。
+		let point = new THREE.Vector2();
+		let closest = new THREE.Vector2(), second_closest = new THREE.Vector2();
+		let closest_diff = Infinity, second_diff = Infinity;
+		for (let i = 0; i <= 200; i++) {
+			curve.getPoint(i / 200, point);
 			let diff = Math.abs(point.x - time);
 			if (diff < closest_diff) {
+				second_closest.copy(closest);
+				second_diff = closest_diff;
+				closest.copy(point);
 				closest_diff = diff;
-				closest = point;
+			} else if (diff < second_diff) {
+				second_closest.copy(point);
+				second_diff = diff;
 			}
-		})
-		let second_closest;
-		closest_diff = Infinity;
-		points.forEach(point => {
-			if (point == closest) return;
-			let diff = Math.abs(point.x - time);
-			if (diff < closest_diff) {
-				closest_diff = diff;
-				second_closest = closest;
-				second_closest = point;
-			}
-		})
+		}
 		return Math.lerp(closest.y, second_closest.y, Math.clamp(Math.getLerp(closest.x, second_closest.x, time), 0, 1));
 	}
 	getArray(data_point = 0) {
