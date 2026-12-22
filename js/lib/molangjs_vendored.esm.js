@@ -973,6 +973,12 @@ function Molang() {
 	}
 
 	function calculate(expression, variables) {
+		// 长小数等编译为数值常量时无须复制变量表或读取相机、控制器的动态查询。
+		// 与下方正常求值一样重置循环状态，保留 parse 对负零等返回值的处理。
+		if (typeof expression === 'number') {
+			loop_status = 0;
+			return expression;
+		}
 		let context = {};
 		for (let key in self.global_variables) {
 			context[key] = self.global_variables[key];
