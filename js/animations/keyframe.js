@@ -730,9 +730,7 @@ export function updateKeyframeSelection() {
 	if (settings.motion_trails.value && Modes.animate && Animation.selected && (Group.first_selected || (Outliner.selected[0] && Outliner.selected[0].constructor.animator) || Project.motion_trail_lock)) {
 		Animator.showMotionTrail();
 	} else if (Animator.motion_trail.parent) {
-		Animator.motion_trail.children.forEachReverse(child => {
-			Animator.motion_trail.remove(child);
-		})
+		Animator.clearMotionTrail();
 	}
 	if (Timeline.selected.length >= 2) {
 		Interface.addSuggestedModifierKey('ctrl', 'modifier_actions.stretch_keyframes');

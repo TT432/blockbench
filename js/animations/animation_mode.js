@@ -8,6 +8,23 @@ import { getRegisteredCustomMolangs } from "../util/molang";
 import { getMolangVariableReferenceIndex, getMolangReferenceLabel, jumpToMolangReference, scanMolangVariableNames } from "./molang_references";
 import './mirror_animating'
 
+// 轨迹每次都重新采样。点数不变时可原地更新显存缓冲，变长时须先释放旧几何体。
+function updateTrailPositions(object, positions) {
+	let attribute = object.geometry.getAttribute('position');
+	if (attribute && attribute.array.length === positions.length) {
+		attribute.array.set(positions);
+		attribute.needsUpdate = true;
+		object.geometry.boundingBox = object.geometry.boundingSphere = null;
+	} else {
+		if (attribute) {
+			object.geometry.dispose();
+			object.geometry = new THREE.BufferGeometry();
+		}
+		object.geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+	}
+}
+
+let trail_parts;
 export const Animator = {
 	get possible_channels() {
 		let obj = {};
@@ -118,6 +135,7 @@ export const Animator = {
 		Animator.open = false;
 
 		Canvas.scene.remove(WinterskyScene.space);
+		Animator.clearMotionTrail();
 		Canvas.scene.remove(Animator.motion_trail);
 		Canvas.scene.remove(Animator.onion_skin_object);
 		Animator.resetParticles(true);
@@ -216,7 +234,20 @@ export const Animator = {
 			}
 		}
 	},
+	clearMotionTrail() {
+		Animator.motion_trail.clear();
+		if (!trail_parts) return;
+		// 线材质由整个画布共享，只释放轨迹自己的几何体和点材质。
+		let {line, points, keyframe_points} = trail_parts;
+		line.geometry.dispose();
+		points.geometry.dispose();
+		keyframe_points.geometry.dispose();
+		points.material.dispose();
+		keyframe_points.material.dispose();
+		trail_parts = null;
+	},
 	showMotionTrail(target, fast = false) {
+		if (!settings.motion_trails.value) return Animator.clearMotionTrail();
 		if (!target) {
 			target = Project.motion_trail_lock && OutlinerNode.uuids[Project.motion_trail_lock];
 			if (!target) {
@@ -224,7 +255,6 @@ export const Animator = {
 			}
 		}
 		if (!target) return;
-		if (!settings.motion_trails.value) return;
 		let animation = Animation.selected;
 		let currentTime = Timeline.time;
 		let step = Timeline.getStep();
@@ -232,7 +262,6 @@ export const Animator = {
 		if (!max_time) max_time = 1;
 		let last_frame = Math.ceil(max_time / step);
 		if (!Number.isSafeInteger(last_frame)) return;
-		let geometry = new THREE.BufferGeometry();
 		let bone_stack = [];
 		let iterate = g => {
 			bone_stack.push(g);
@@ -293,33 +322,29 @@ export const Animator = {
 				point_positions.push(...position);
 			}
 		}
-		geometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(line_positions), 3));
-		
 		Timeline.time = currentTime;
 		if (!fast) {
 			Animator.preview();
 		}
 
-		var line = new THREE.Line(geometry, Canvas.outlineMaterial);
-		line.no_export = true;
-		Animator.motion_trail.children.forEachReverse(child => {
-			Animator.motion_trail.remove(child);
-		})
-		Animator.motion_trail.add(line);
-
-		let point_material = new THREE.PointsMaterial({size: 4, sizeAttenuation: false, color: Canvas.outlineMaterial.color})
-		let point_geometry = new THREE.BufferGeometry();
-		point_geometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(point_positions), 3));
-		let points = new THREE.Points(point_geometry, point_material);
-		Animator.motion_trail.add(points);
-
-		let keyframe_material = new THREE.PointsMaterial({size: 10, sizeAttenuation: false, color: Canvas.outlineMaterial.color})
-		let keyframe_geometry = new THREE.BufferGeometry();
-		keyframe_geometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(keyframe_positions), 3));
-		let keyframe_points = new THREE.Points(keyframe_geometry, keyframe_material);
-		keyframe_points.isKeyframe = true;
+		if (!trail_parts) {
+			let line = new THREE.Line(undefined, Canvas.outlineMaterial);
+			line.no_export = true;
+			let points = new THREE.Points(undefined, new THREE.PointsMaterial({size: 4, sizeAttenuation: false}));
+			let keyframe_points = new THREE.Points(undefined, new THREE.PointsMaterial({size: 10, sizeAttenuation: false}));
+			keyframe_points.isKeyframe = true;
+			trail_parts = {line, points, keyframe_points};
+		}
+		let {line, points, keyframe_points} = trail_parts;
+		line.material = Canvas.outlineMaterial;
+		points.material.color.copy(line.material.color);
+		keyframe_points.material.color.copy(line.material.color);
+		updateTrailPositions(line, line_positions);
+		updateTrailPositions(points, point_positions);
+		updateTrailPositions(keyframe_points, keyframe_positions);
 		keyframe_points.keyframeUUIDs = keyframeUUIDs;
-		Animator.motion_trail.add(keyframe_points);
+		Animator.motion_trail.clear();
+		Animator.motion_trail.add(line, points, keyframe_points);
 	},
 	updateOnionSkin() {
 		let enabled = BarItems.animation_onion_skin.value;
