@@ -6,6 +6,13 @@ import { invertMolang } from "../util/molang";
 import { ScopeColors } from "../multi_file_editing";
 import { dragHelper } from "../util/drag_helper";
 
+// 空轨道和已绑定的轨道不参与按名称补绑。
+function unboundBoneName(animator) {
+	if (animator instanceof BoneAnimator && animator.type == 'bone' && animator._name && !animator.group) {
+		return animator._name.toLowerCase();
+	}
+}
+
 export class AnimationItem {
 	constructor() {}
 	getShortName() {
@@ -213,13 +220,20 @@ export class Animation extends AnimationItem {
 			a.selected = false;
 			if (a.playing == true) a.playing = false;
 		})
-		let animator_keys = previous_animation && Object.keys(previous_animation.animators);
-		let selected_animator_key;
-		let timeline_animator_keys = previous_animation && Timeline.animators.map(a => {
-			let key = animator_keys.find(key => previous_animation.animators[key] == a);
-			if (a.selected) selected_animator_key = key;
-			return key;
-		});
+		let selected_animator_key, timeline_animator_keys;
+		if (previous_animation && Timeline.animators.length) {
+			// 按对象找回原轨道键（含 effects 和插件轨道）。同一对象的多个键仍取首项。
+			let keys = new Map();
+			for (let key of Object.keys(previous_animation.animators)) {
+				let animator = previous_animation.animators[key];
+				if (!keys.has(animator)) keys.set(animator, key);
+			}
+			timeline_animator_keys = Timeline.animators.map(animator => {
+				let key = keys.get(animator);
+				if (animator.selected) selected_animator_key = key;
+				return key;
+			});
+		}
 		Timeline.clear();
 		Timeline.vue._data.markers = this.markers;
 		Timeline.vue._data.animation_length = this.length;
@@ -244,8 +258,18 @@ export class Animation extends AnimationItem {
 		unselectAllElements();
 		BarItems.slider_animation_length.update();
 
+		// 首次切换到稀疏动画时，大量新建空轨道没有名称，不可能匹配后续骨骼。
+		// 只预筛有候选项的名称，命中时仍按原有顺序逐一处理同名和延迟绑定。
+		let unbound_names;
 		Group.all.forEach(group => {
-			this.getBoneAnimator(group);
+			if (!unbound_names && !this.animators[group.uuid] && Group.animator === BoneAnimator) {
+				unbound_names = new Set();
+				for (let key in this.animators) {
+					let name = unboundBoneName(this.animators[key]);
+					if (name) unbound_names.add(name);
+				}
+			}
+			this.getBoneAnimator(group, unbound_names);
 		})
 		Outliner.elements.forEach(element => {
 			if (!element.constructor.animator) return;
@@ -383,7 +407,7 @@ export class Animation extends AnimationItem {
 			}
 		}
 	}
-	getBoneAnimator(node) {
+	getBoneAnimator(node, unbound_names = null) {
 		if (!node && Group.first_selected) {
 			node = Group.first_selected;
 		} else if (!node && (Outliner.selected[0] && Outliner.selected[0].constructor.animator)) {
@@ -397,18 +421,15 @@ export class Animation extends AnimationItem {
 		let uuid = node.uuid;
 		if (!this.animators[uuid]) {
 			let match;
-			for (let uuid2 in this.animators) {
-				if (node instanceof Group == false) break;
-				let animator = this.animators[uuid2];
-				if (
-					animator instanceof BoneAnimator && animator.type == 'bone' &&
-					animator._name && animator._name.toLowerCase() === node.name.toLowerCase() &&
-					!animator.group
-				) {
-					match = animator;
-					match.uuid = node.uuid;
-					this.removeAnimator(uuid2);
-					break;
+			if (node instanceof Group && (!(unbound_names instanceof Set) || unbound_names.has(node.name.toLowerCase()))) {
+				let name = node.name.toLowerCase();
+				for (let key in this.animators) {
+					if (unboundBoneName(this.animators[key]) === name) {
+						match = this.animators[key];
+						match.uuid = node.uuid;
+						this.removeAnimator(key);
+						break;
+					}
 				}
 			}
 			this.animators[uuid] = match || new node.constructor.animator(uuid, this);
