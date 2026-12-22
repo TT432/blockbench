@@ -266,7 +266,8 @@ export const Animator = {
 			[key, Array.isArray(values) ? values.slice() : values]
 		));
 		try {
-			sample();
+			// 索引仅在本轮同步取样中有效，下一轮重新读取用户或插件编辑过的关键帧。
+			sample(new KeyframeSampling());
 		} finally {
 			Timeline.time = time;
 			Animator.MolangParser.context.animation = animation;
@@ -316,8 +317,7 @@ export const Animator = {
 			})
 		}
 
-		let samples = new KeyframeSampling();
-		function displayTime(time) {
+		function displayTime(time, samples) {
 			Timeline.time = time;
 			let multiplier = animation.blend_weight ? Math.clamp(Animator.MolangParser.parse(animation.blend_weight), 0, Infinity) : 1;
 
@@ -343,9 +343,9 @@ export const Animator = {
 		let point_positions = [];
 		let keyframe_positions = []
 		let keyframeUUIDs = []
-		Animator._withTemporaryPose(bone_stack, () => {
+		Animator._withTemporaryPose(bone_stack, samples => {
 			for (let i = 0; i <= last_frame; i++) {
-				displayTime(Math.min(i * step, max_time));
+				displayTime(Math.min(i * step, max_time), samples);
 				let position = (target instanceof OutlinerNode && target.children)
 							 ? THREE.fastWorldPosition(target.mesh, new THREE.Vector3())
 							 : target.getWorldCenter(true);

@@ -223,7 +223,7 @@ GeneralAnimator.addChannel = function (channel, options) {
 	})
 	Timeline.vue.$forceUpdate();
 }
-// 仅在一次同步轨迹或曲线采样内使用，既不重排原通道，也不跨编辑复用。
+// 仅在一次同步轨迹、曲线或 IK 取样内使用，既不重排原通道，也不跨编辑复用。
 class ChannelTimeIndex {
 	constructor(frames) {
 		this.sorted = frames;
@@ -267,9 +267,13 @@ export class KeyframeSampling {
 	constructor() {
 		this.channels = new Map();
 	}
+	// 插件可能改动任意通道的时间或帧顺序。本轮余下取样退回逐次查找。
+	disable() {
+		this.channels = null;
+	}
 	getChannel(frames) {
-		// 插值回调可以动态替换帧或修改通道，此时沿用逐次查找。
-		if (!frames.length || Blockbench.events.interpolate_keyframes?.length) return;
+		if (!this.channels || !frames.length) return;
+		if (Blockbench.events.interpolate_keyframes?.length) return this.disable();
 		if (!this.channels.has(frames)) {
 			let index = frames.every(kf => Number.isFinite(kf.time)) ? new ChannelTimeIndex(frames) : null;
 			this.channels.set(frames, index);
@@ -679,6 +683,7 @@ export class BoneAnimator extends GeneralAnimator {
 		for (let channel in this.channels) {
 			let channel_config = this.channels[channel];
 			if (channel_config.displayFrame) {
+				if (samples instanceof KeyframeSampling) samples.disable();
 				channel_config.displayFrame(this, multiplier);
 			}
 		}
@@ -1077,12 +1082,12 @@ export class NullObjectAnimator extends BoneAnimator {
 
 		if (get_samples) return results;
 	}
-	displayFrame(multiplier = 1) {
+	displayFrame(multiplier = 1, samples) {
 		if (!this.doRender()) return;
 		this.getElement()
 
 		if (!this.muted.position) {
-			this.displayPosition(this.interpolate('position'), multiplier);
+			this.displayPosition(this.interpolate('position', false, undefined, samples), multiplier);
 			// displayIK needs to be called separately.
 			// This is so null object positions get updated before IK so they can be used as pole
 		}
