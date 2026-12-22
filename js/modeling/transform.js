@@ -2045,6 +2045,7 @@ export function rotateOnAxis(modify, axis, slider, lock_local_axis = false) {
 			compensateGroupRotationFixedWorld(obj, fwp_q_old, q_new);
 		}
 		if (obj instanceof Group) {
+			if (Modes.edit && typeof SmartCopyGroup != 'undefined') SmartCopyGroup.previewRotation(obj);
 			Canvas.updateView({groups: [obj]});
 		}
 	})
