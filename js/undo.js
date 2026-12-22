@@ -1,3 +1,12 @@
+// animator.keyframes 每次访问都会合并所有通道。索引仅在本次恢复时使用，保留首次匹配。
+function indexKeyframes(animator) {
+	let by_uuid = new Map();
+	for (let keyframe of animator.keyframes) {
+		if (!by_uuid.has(keyframe.uuid)) by_uuid.set(keyframe.uuid, keyframe);
+	}
+	return by_uuid;
+}
+
 export class UndoSystem {
 	constructor() {
 		this.index = 0;
@@ -973,14 +982,15 @@ UndoSystem.save = class {
 			}
 			if (animation) {
 
+				// 只索引实际涉及的轨道。下方恢复与移除的 UUID 互斥，每个 UUID 仅访问一次。
+				let indexes = new Map();
 				function getKeyframe(uuid, animator) {
-					var i = 0;
-					while (i < animator.keyframes.length) {
-						if (animator.keyframes[i].uuid === uuid) {
-							return animator.keyframes[i];
-						}
-						i++;
+					let index = indexes.get(animator);
+					if (!index) {
+						index = indexKeyframes(animator);
+						indexes.set(animator, index);
 					}
+					return index.get(uuid);
 				}
 				for (var uuid in this.keyframes) {
 					if (uuid.length === 36 && this.keyframes.hasOwnProperty(uuid)) {
@@ -1203,8 +1213,11 @@ UndoSystem.selectionSave = class {
 				if (!animator) continue;
 				Timeline.animators.push(animator);
 				if (this.timeline[uuid].selected) animator.select();
-				for (let kf_uuid of this.timeline[uuid].keyframes) {
-					let kf = animator.keyframes.find(kf => kf.uuid == kf_uuid);
+				let selected = this.timeline[uuid].keyframes;
+				if (!selected.length) continue;
+				let by_uuid = indexKeyframes(animator);
+				for (let kf_uuid of selected) {
+					let kf = by_uuid.get(kf_uuid);
 					if (kf) {
 						Keyframe.selected.push(kf);
 						kf.selected = true;

@@ -773,13 +773,12 @@ SharedActions.add('delete', {
 	priority: -1,
 	run() {
 		Undo.initEdit({keyframes: Timeline.selected})
-		var i = Timeline.keyframes.length;
-		while (i > 0) {
-			i--;
-			let kf = Timeline.keyframes[i]
-			if (Timeline.selected.includes(kf)) {
-				kf.remove()
-			}
+		// 编辑期间不复用时间轴缓存。只取一次可见通道，仍逐帧调用 remove。
+		let keyframes = Timeline.keyframes;
+		let selected = new Set(Timeline.selected);
+		for (let i = keyframes.length - 1; i >= 0; i--) {
+			let kf = keyframes[i];
+			if (selected.has(kf)) kf.remove();
 		}
 		updateKeyframeSelection()
 		Animator.preview()

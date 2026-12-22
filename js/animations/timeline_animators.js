@@ -39,10 +39,10 @@ export class GeneralAnimator {
 		for (let key in this.constructor.properties) {
 			this.constructor.properties[key].copy(this, copy);
 		}
-		if (this.keyframes.length) copy.keyframes = [];
-		this.keyframes.forEach(kf => {
-			copy.keyframes.push(kf.getUndoCopy(true, {absolute_paths: options.absolute_paths}));
-		})
+		let keyframes = this.keyframes;
+		if (keyframes.length) {
+			copy.keyframes = keyframes.map(kf => kf.getUndoCopy(true, {absolute_paths: options.absolute_paths}));
+		}
 		return copy;
 	}
 	select() {
