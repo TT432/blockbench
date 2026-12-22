@@ -320,12 +320,10 @@ function splitCustomMolangArgs(arg_string: string): string[] {
 
 const custom_molang_string_literal_regex = /("(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*')/g;
 
-/**
- * 裸名改写通用实现：表内名字的裸标识符改写为 <前缀>.<名字>。
- * 字符串字面量内不改写；v./temp. 等前缀后、成员访问后、函数调用形式的同名串不受影响。
- */
-function rewriteBareNames(input: string, list: string[] | undefined, prefix: string): string {
-	if (!list || !list.length) return input;
+// 每个项目变量表和自定义函数的局部变量表各自复用匹配器，不保留已关闭的工程。
+// 编辑器及插件都可能原地改名，逐项核对快照，不能只比数组引用或长度。
+const bare_name_patterns = new WeakMap<string[], {snapshot: string[], pattern: RegExp | null}>();
+function compileBareNamePattern(list: string[]): RegExp | null {
 	let seen = new Set<string>();
 	let names: string[] = [];
 	list.forEach(name => {
@@ -336,11 +334,27 @@ function rewriteBareNames(input: string, list: string[] | undefined, prefix: str
 		seen.add(lower);
 		names.push(name);
 	});
-	if (!names.length) return input;
+	if (!names.length) return null;
 	// 长名优先，避免短名先匹配截断（\b 已挡住大部分，双保险）
 	names.sort((a, b) => b.length - a.length);
 	let source = names.map(name => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
-	let name_regex = new RegExp(`(?<![\\w.])(?:${source})(?![\\w.(])`, 'gi');
+	return new RegExp(`(?<![\\w.])(?:${source})(?![\\w.(])`, 'gi');
+}
+
+/**
+ * 裸名改写通用实现：表内名字的裸标识符改写为 <前缀>.<名字>。
+ * 字符串字面量内不改写；v./temp. 等前缀后、成员访问后、函数调用形式的同名串不受影响。
+ */
+function rewriteBareNames(input: string, list: string[] | undefined, prefix: string): string {
+	if (!list || !list.length) return input;
+	let cached = bare_name_patterns.get(list);
+	if (!cached || cached.snapshot.length !== list.length || !cached.snapshot.every((name, i) => name === list[i])) {
+		cached = {snapshot: Array.from(list), pattern: compileBareNamePattern(list)};
+		bare_name_patterns.set(list, cached);
+	}
+	let name_regex = cached.pattern;
+	if (!name_regex) return input;
+	name_regex.lastIndex = 0;
 	if (!name_regex.test(input)) return input;
 	name_regex.lastIndex = 0;
 	let changed = false;
