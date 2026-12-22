@@ -32,27 +32,33 @@ export const Outliner = {
 	 * 这些状态的 UI 更新不走 Vue 响应式（批量操作时数千节点逐个重渲染是大模型卡顿主因），
 	 * 统一在这里维护；节点组件 mounted/updated 时也会调用以保证 patch 后状态不丢。
 	 */
-	syncNodeDomState(node) {
+	syncNodeDomState(node, visibility_titles) {
 		if (!node || !node.uuid) return;
 		let li = document.getElementById(node.uuid);
 		if (!li) return;
-		let obj = li.querySelector(':scope > .outliner_object');
+		let obj = li.firstElementChild;
+		if (!obj?.classList.contains('outliner_object')) obj = li.querySelector(':scope > .outliner_object');
 		if (obj) {
 			obj.classList.toggle('selected', node.selected == true);
 			obj.classList.toggle('directly_selected', node.type == 'group' && node.directly_selected == true);
-			if (typeof node.visibility == 'boolean') {
-				let vis_btn = obj.querySelector(':scope .outliner_toggle[toggle="visibility"]');
+			let visible = node.visibility;
+			if (typeof visible == 'boolean') {
+				let vis_btn = obj.querySelector('.outliner_toggle[toggle="visibility"]');
 				if (vis_btn) {
-					vis_btn.classList.toggle('icon_off', !node.visibility);
-					let want = node.visibility ? 'visibility' : 'visibility_off';
-					if (!vis_btn.children.length && vis_btn.textContent != want) vis_btn.textContent = want;
-					vis_btn.title = tl('switches.visibility') + ': ' + tl(node.visibility ? 'generic.on' : 'generic.off');
+					vis_btn.classList.toggle('icon_off', !visible);
+					let want = visible ? 'visibility' : 'visibility_off';
+					if (!vis_btn.firstElementChild && vis_btn.textContent != want) vis_btn.textContent = want;
+					let title = visibility_titles?.[visible] ?? (tl('switches.visibility') + ': ' + tl(visible ? 'generic.on' : 'generic.off'));
+					if (vis_btn.title !== title) vis_btn.title = title;
 				}
 			}
 		}
 	},
 	syncAllNodeDomStates() {
-		for (let node of Outliner.nodes) Outliner.syncNodeDomState(node);
+		// 批量刷新时只翻译一次。单行挂载或插件单独刷新时仍按当前语言取值。
+		let label = tl('switches.visibility') + ': ';
+		let titles = {true: label + tl('generic.on'), false: label + tl('generic.off')};
+		for (let node of Outliner.nodes) Outliner.syncNodeDomState(node, titles);
 	},
 	buttons: {
 		visibility: {
