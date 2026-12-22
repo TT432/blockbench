@@ -167,43 +167,37 @@ export class Animation extends AnimationItem {
 	}
 	sampleIK(sample_rate = settings.animation_sample_rate.value) {
 		sample_rate = Number.isFinite(sample_rate) ? Math.max(1, sample_rate) : 1;
-		let last_time = Timeline.time;
 		let samples = {};
 
 		if (!NullObject.all.find(null_object => null_object.ik_target && this.getBoneAnimator(null_object)?.position.length)) return samples;
 
 		// Index by frame to keep sample times aligned with the exporter, even on long clips.
 		if (!Number.isSafeInteger(Math.ceil(this.length * sample_rate))) return samples;
-		for (let frame = 0; frame / sample_rate <= this.length; frame++) {
-			Timeline.time = frame / sample_rate;
-			// Bones
-			Animator.showDefaultPose(true);
-			
-			Group.all.concat(Outliner.elements).forEach(node => {
-				if (!node.constructor.animator) return;
-				Animator.resetLastValues();
-				let multiplier = this.blend_weight ? Math.clamp(Animator.MolangParser.parse(this.blend_weight), 0, Infinity) : 1;
-				this.getBoneAnimator(node)?.displayFrame(multiplier);
-			})
-			NullObject.all.forEach(node => {
-				if (!node.ik_target) return;
-				let animator = this.getBoneAnimator(node);
-				if (!animator || !animator.displayIK) return;
-				let bone_frame_rotation = animator.displayIK(true);
-				for (let uuid in bone_frame_rotation) {
-					if (!samples[uuid]) samples[uuid] = [];
-					samples[uuid].push(bone_frame_rotation[uuid]);
-				}
-			})
-			Animator.resetLastValues();
-		}
+		let nodes = Group.all.concat(Outliner.elements).filter(node => node.constructor.animator);
+		Animator._withTemporaryPose(nodes, () => {
+			for (let frame = 0; frame / sample_rate <= this.length; frame++) {
+				Timeline.time = frame / sample_rate;
+				// Bones
+				Animator.showDefaultPose(true);
 
-		Timeline.time = last_time;
-		if (Modes.animate && this.selected) {
-			Animator.preview();
-		} else {
-			Canvas.updateAllBones()
-		}
+				nodes.forEach(node => {
+					Animator.resetLastValues();
+					let multiplier = this.blend_weight ? Math.clamp(Animator.MolangParser.parse(this.blend_weight), 0, Infinity) : 1;
+					this.getBoneAnimator(node)?.displayFrame(multiplier);
+				})
+				NullObject.all.forEach(node => {
+					if (!node.ik_target) return;
+					let animator = this.getBoneAnimator(node);
+					if (!animator || !animator.displayIK) return;
+					let bone_frame_rotation = animator.displayIK(true);
+					for (let uuid in bone_frame_rotation) {
+						if (!samples[uuid]) samples[uuid] = [];
+						samples[uuid].push(bone_frame_rotation[uuid]);
+					}
+				})
+				Animator.resetLastValues();
+			}
+		});
 		return samples;
 	}
 	save() {

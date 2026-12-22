@@ -247,6 +247,42 @@ export const Animator = {
 		keyframe_points.material.dispose();
 		trail_parts = null;
 	},
+	// #444：轨迹和 IK 取样借用实时骨架。暂停时不会逐帧重算姿态，必须在返回前恢复，
+	// 不能依赖调用方再 preview（尤其是快速轨迹、非当前动画的导出及暂停的控制器）。
+	_withTemporaryPose(nodes, sample, trail_target) {
+		let time = Timeline.time;
+		let animation = Animator.MolangParser.context.animation;
+		let last_values = Animator._last_values;
+		let pose = [];
+		for (let node of nodes) {
+			let mesh = node.mesh;
+			if (!mesh) continue;
+			pose.push({
+				mesh, position: mesh.position.clone(), scale: mesh.scale.clone(),
+				rotation: mesh.rotation.clone(), quaternion: mesh.quaternion.clone()
+			});
+		}
+		Animator._last_values = Object.fromEntries(Object.entries(last_values).map(([key, values]) =>
+			[key, Array.isArray(values) ? values.slice() : values]
+		));
+		try {
+			sample();
+		} finally {
+			Timeline.time = time;
+			Animator.MolangParser.context.animation = animation;
+			Animator._last_values = last_values;
+			for (let {mesh, position, scale, rotation, quaternion} of pose) {
+				mesh.position.copy(position);
+				mesh.scale.copy(scale);
+				mesh.rotation.copy(rotation);
+				// 全局旋转和 IK 直接写四元数，转为欧拉角再转回可能不等价。
+				if (!mesh.quaternion.equals(quaternion)) mesh.quaternion.copy(quaternion);
+			}
+			// 轨迹只改目标到根的链，IK 解算还会更新整棵子树。
+			if (trail_target) trail_target.mesh.updateWorldMatrix(true, false);
+			else Canvas.scene.updateMatrixWorld();
+		}
+	},
 	showMotionTrail(target, fast = false) {
 		if (!settings.motion_trails.value) return Animator.clearMotionTrail();
 		if (!target) {
@@ -257,7 +293,6 @@ export const Animator = {
 		}
 		if (!target) return;
 		let animation = Animation.selected;
-		let currentTime = Timeline.time;
 		let step = Timeline.getStep();
 		let max_time = Math.max(Timeline.time, animation.getMaxLength());
 		if (!max_time) max_time = 1;
@@ -308,23 +343,24 @@ export const Animator = {
 		let point_positions = [];
 		let keyframe_positions = []
 		let keyframeUUIDs = []
-		for (let i = 0; i <= last_frame; i++) {
-			displayTime(Math.min(i * step, max_time));
-			let position = (target instanceof OutlinerNode && target.children)
-						 ? THREE.fastWorldPosition(target.mesh, new THREE.Vector3())
-						 : target.getWorldCenter(true);
-			position = position.toArray();
-			line_positions.push(...position);
+		Animator._withTemporaryPose(bone_stack, () => {
+			for (let i = 0; i <= last_frame; i++) {
+				displayTime(Math.min(i * step, max_time));
+				let position = (target instanceof OutlinerNode && target.children)
+							 ? THREE.fastWorldPosition(target.mesh, new THREE.Vector3())
+							 : target.getWorldCenter(true);
+				position = position.toArray();
+				line_positions.push(...position);
 
-			let keyframe = keyframes[i];
-			if (keyframe) {
-				keyframe_positions.push(...position);
-				keyframeUUIDs.push(keyframe.uuid);
-			} else {
-				point_positions.push(...position);
+				let keyframe = keyframes[i];
+				if (keyframe) {
+					keyframe_positions.push(...position);
+					keyframeUUIDs.push(keyframe.uuid);
+				} else {
+					point_positions.push(...position);
+				}
 			}
-		}
-		Timeline.time = currentTime;
+		}, target);
 		if (!fast) {
 			Animator.preview();
 		}
