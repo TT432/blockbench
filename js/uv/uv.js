@@ -3678,9 +3678,9 @@ Interface.definePanels(function() {
 									if (element.faces[fkey]) {
 										let selected_faces = UVEditor.getSelectedFaces(element, true);
 										selected_faces.safePush(fkey);
-										UVEditor.updateFaceSelection();
 									}
 								}
+								// 刷新会重算整个 UV 选区，等本次移动涉及的所有元素都选好再做一次。
 								UVEditor.displayTools();
 								UVEditor.updateFaceSelection();
 							}
