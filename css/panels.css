@@ -2895,6 +2895,18 @@ span.controller_state_section_info {
 		z-index: 1;
 		margin-top: -1px;
 	}
+	#uv_selection_frame.uv_selection_bounds {
+		position: absolute;
+		margin-top: 0;
+		box-sizing: border-box;
+		border: var(--uv-line-width) solid var(--color-accent);
+		background-color: var(--color-uv-background);
+		z-index: 4;
+	}
+	#uv_selection_frame.uv_selection_bounds.can_drag {
+		pointer-events: auto;
+		cursor: move;
+	}
 	#uv_rotate_handle {
 		width: 21.4px;
 		height: 21.4px;

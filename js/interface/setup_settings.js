@@ -416,6 +416,12 @@ function setupSettings() {
 		if (typeof BARS !== 'undefined') BARS.updateConditions();
 	}});
 	new Setting('community_mirror_paint_block_matching', {category: 'community', value: false, group: 'community_group_paint'});
+	new Setting('community_uv_selection_bounds', {category: 'community', value: false, group: 'community_group_paint', onChange() {
+		if (typeof UVEditor === 'undefined' || !UVEditor.vue) return;
+		UVEditor.vue.simplify_large_selection = !!Settings.get('community_uv_selection_bounds');
+		UVEditor.vue.selection_expanded = false;
+		UVEditor.updateUVRevisions();
+	}});
 
 	// 反馈#328：笔刷直径的调整方式只保留一种，由下拉框选择（原来两条独立开关可同时开启）。
 	// - alt_drag：Alt + 右键拖动（反馈#230，原「Alt + 右键拖动笔刷直径」）

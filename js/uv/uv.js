@@ -702,6 +702,8 @@ export const UVEditor = {
 	},
 	updateUVRevisions() {
 		if (!this.vue || !this.vue.getDisplayedUVElements) return;
+		// 单框由父组件绘制，UV 坐标的下标写入不会触发 Vue 2 的响应式更新。
+		if (this.vue.show_selection_bounds) this.vue.$forceUpdate();
 		for (let element of this.vue.getDisplayedUVElements()) {
 			let sig = this.getElementUVSignature(element);
 			if (this._uv_signatures[element.uuid] !== sig) {
@@ -1854,6 +1856,7 @@ export const UVEditor = {
 				}
 			}})
 		}},
+		'uv_expand_selection',
 		'focus_on_selection',
 		'painting_grid',
 		'uv_checkerboard',
@@ -2716,6 +2719,16 @@ BARS.defineActions(function() {
 			Undo.finishEdit('Cycle reverse UV')
 		}
 	})
+	new Action('uv_expand_selection', {
+		icon: 'grid_view',
+		category: 'uv',
+		condition: () => Settings.get('community_uv_selection_bounds') && Modes.edit && UVEditor.vue?.show_selection_bounds,
+		click() {
+			if (!Settings.get('community_uv_selection_bounds') || !UVEditor.vue?.show_selection_bounds) return;
+			UVEditor.vue.selection_expanded = true;
+			UVEditor.updateUVRevisions();
+		}
+	})
 	new Toggle('edit_mode_uv_overlay', {
 		icon: 'stack',
 		category: 'uv',
@@ -2955,6 +2968,8 @@ Interface.definePanels(function() {
 				elements: [],
 				all_elements: [],
 				display_uv: settings.display_uv.value,
+				simplify_large_selection: !!Settings.get('community_uv_selection_bounds'),
+				selection_expanded: false,
 				selection_outline: '',
 				// 社区版开关 community_uv_lock_size（默认关闭）在 Vue 侧的镜像字段：
 				// 面属性面板里的逐面「UV 锁定」勾选框按它显隐（Settings.get 不是响应式依赖，须走 data 字段）。
@@ -2999,6 +3014,9 @@ Interface.definePanels(function() {
 				},
 				mappable_elements() {
 					return this.elements.filter(element => element.faces && !element.locked);
+				},
+				show_selection_bounds() {
+					return this.simplify_large_selection && this.mode == 'uv' && !this.selection_expanded && this.mappable_elements.length > 250;
 				},
 				mappable_elements_set() {
 					return new Set(this.mappable_elements);
@@ -3046,6 +3064,7 @@ Interface.definePanels(function() {
 			},
 			watch: {
 				elements() {
+					this.selection_expanded = false;
 					Vue.nextTick(() => {
 						this.updateSize(); // Update size to reflect different UI parts being visible depending on selection
 					})
@@ -4361,6 +4380,12 @@ Interface.definePanels(function() {
 				},
 				getDisplayedUVElements() {
 					if (this.mode != 'uv' && !this.uv_overlay) return [];
+					// #445 仅合并选中的 UV 图层，绘画叠加、未选中的背景和编辑选区不变。
+					if (this.show_selection_bounds) {
+						return this.display_uv == 'all_elements'
+							? this.all_mappable_elements.filter(el => !this.mappable_elements_set.has(el))
+							: [];
+					}
 					return (this.display_uv === 'all_elements' || this.mode == 'paint')
 						? this.all_mappable_elements
 						: this.mappable_elements;
@@ -4417,11 +4442,21 @@ Interface.definePanels(function() {
 						return this.mappable_elements[0].getSelectedFaces().length > 0;
 					}
 				},
-				getSelectedUVBoundingBox(all_faces, focus_face) {
+				getSelectedUVBoundingBox(all_faces, focus_face, visible_only = false) {
 					if (!Project) return [0, 0, 0, 0];
 					let min = [Infinity, Infinity];
 					let max = [-Infinity, -Infinity];
 					this.mappable_elements.forEach(element => {
+						// 盒状 UV 直接按可见的两条展开带求界，扁平块没有厚度为零的侧面。
+						if (visible_only && element.box_uv && element.getTypeBehavior('cube_faces')) {
+							let [x, y] = element.uv_offset;
+							let [w, h, d] = element.size(undefined, 'box_uv');
+							min[0] = Math.min(min[0], x + (h ? 0 : d));
+							min[1] = Math.min(min[1], y + (w ? 0 : d));
+							max[0] = Math.max(max[0], x + 2 * w + (h ? 2 * d : d));
+							max[1] = Math.max(max[1], y + h + d);
+							return;
+						}
 						let faces = UVEditor.getSelectedFaces(element);
 						if (focus_face && focus_face.element === element && !(element instanceof Cube && element.box_uv)) {
 							// 反馈#268：绘画模式按画笔命中的面取包围盒（box_uv 方块整块共用 UV，保持整块口径）
@@ -4431,9 +4466,12 @@ Interface.definePanels(function() {
 						}
 						faces.forEach(fkey => {
 							if (element instanceof SplineMesh) return;
-							if (element.faces[fkey].texture === null) return;
-
 							let face = element.faces[fkey];
+							if (!face || face.texture === null) return;
+							if (visible_only && !element.box_uv) {
+								if (element instanceof Mesh && face.vertices.length < 3) return;
+								if ((this.texture || element instanceof Mesh) && face.getTexture() != this.texture) return;
+							}
 							if (face instanceof CubeFace) {
 								min[0] = Math.min(min[0], face.uv[0], face.uv[2]);
 								min[1] = Math.min(min[1], face.uv[1], face.uv[3]);
@@ -4919,8 +4957,10 @@ Interface.definePanels(function() {
 					})
 				},
 				getUVSelectionFrameStyle() {
-					let box = this.getSelectedUVBoundingBox();
-					if (!box) return {};
+					let include_unselected = this.show_selection_bounds && this.display_uv != 'selected_faces'
+						&& !this.mappable_elements.some(el => el.box_uv || UVEditor.getSelectedFaces(el).length);
+					let box = this.getSelectedUVBoundingBox(include_unselected, undefined, this.show_selection_bounds);
+					if (this.show_selection_bounds && !box.every(Number.isFinite)) return {display: 'none'};
 					return {
 						left: this.toPixels(box[0], 0),
 						top: this.toPixels(box[1], 0),
@@ -5229,8 +5269,12 @@ Interface.definePanels(function() {
 								:revision="uv_revisions[element.uuid]"
 							></uv-editor-element>
 
-							<div id="uv_selection_frame" v-if="mode == 'uv' && isScalingAvailable()" :style="getUVSelectionFrameStyle()">
-								<div id="uv_rotate_handle" v-if="isRotatingAvailable()"
+							<div id="uv_selection_frame" v-if="mode == 'uv' && (show_selection_bounds || isScalingAvailable())"
+								:class="{uv_selection_bounds: show_selection_bounds, can_drag: show_selection_bounds && (box_uv || isScalingAvailable())}"
+								:style="getUVSelectionFrameStyle()"
+								@mousedown.self.prevent="dragFace(null, null, $event)" @touchstart.self.prevent="dragFace(null, null, $event)"
+							>
+								<div id="uv_rotate_handle" v-if="isScalingAvailable() && isRotatingAvailable()"
 									@mousedown.stop="rotateFace($event)" @touchstart.prevent.stop="rotateFace($event)"
 									:title="tl('uv_editor.rotate_uv')"
 								>

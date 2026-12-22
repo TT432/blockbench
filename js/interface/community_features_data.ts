@@ -881,6 +881,15 @@ export const COMMUNITY_FEATURES: CommunityFeature[] = [
 		toggle: 'community_fixed_world_position',
 	},
 	{
+		id: 'uv_selection_bounds',
+		name: '大选区简化 UV 显示',
+		area: '编辑模式',
+		kind: '新增',
+		entry: '编辑模式 → UV 编辑器，右键选择「展开选区 UV」可临时查看细节。',
+		summary: '选中超过 250 个可编辑的 UV 元素时，用一个边框显示选区范围。盒状 UV 可直接拖动边框，逐面 UV 可先选择面再拖动。改变选区后重新按数量判断，绘画模式的 UV 叠加保持完整。',
+		toggle: '设置 → 社区版功能 → 绘画 → 大选区简化 UV 显示',
+	},
+	{
 		id: 'uv_lock_size',
 		name: '锁定 UV 大小',
 		area: '工具栏',
