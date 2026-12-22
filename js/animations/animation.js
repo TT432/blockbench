@@ -1471,7 +1471,7 @@ BARS.defineActions(function() {
 	new Action('bake_ik_animation', {
 		icon: 'precision_manufacturing',
 		category: 'animation',
-		condition: () => Modes.animate && NullObject.all.findIndex(n => n.ik_target) != -1,
+		condition: () => Modes.animate && Animation.selected && NullObject.all.some(n => n.ik_target),
 		click() {
 			let animation = Animation.selected;
 			let ik_samples = animation.sampleIK(animation.snapping);
@@ -1486,7 +1486,8 @@ BARS.defineActions(function() {
 				let animator = animation.getBoneAnimator(n);
 				let kfs = animator?.keyframes.slice();
 				if (!kfs) continue;
-				keyframes.push(...kfs);
+				// 已移除的目标帧只属于烘焙前的快照，烘焙后只保留新生成的旋转帧。
+				Undo.addKeyframeCasualties(kfs);
 				kfs.forEach(kf => kf.remove());
 			}
 			
@@ -1511,6 +1512,8 @@ BARS.defineActions(function() {
 			}
 			
 			Undo.finishEdit('Bake IK rotations');
+			updateKeyframeSelection();
+			Animator.preview();
 		}
 	})
 	new Action('bake_animation_into_model', {
