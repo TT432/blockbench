@@ -949,9 +949,11 @@ export class NullObjectAnimator extends BoneAnimator {
 	}
 	displayIK(get_samples) {
 		let null_object = this.getElement();
+		// 切换工程时节点索引已清空，离开动画模式仍会通过 Timeline.pause() 求最后一次姿态。
+		if (!null_object?.ik_target) return;
 		let target = [...Group.all, ...ArmatureBone.all, ...Locator.all].find(node => node.uuid == null_object.ik_target);
 		let pole = [...Group.all, ...Locator.all, ...NullObject.all].find(node => node.uuid == null_object.ik_pole);
-		if (!null_object || !target) return;
+		if (!target) return;
 
 		// Disable IK if null object has no keyframes
 		if (this.keyframes.length == 0) return;
