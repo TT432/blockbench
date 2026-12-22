@@ -19,7 +19,7 @@ export class AnimationItem {
 	}
 }
 export class Animation extends AnimationItem {
-	constructor(data) {
+	constructor(data, bone_names) {
 		super(data);
 		this.name = '';
 		this.uuid = guid()
@@ -38,7 +38,7 @@ export class Animation extends AnimationItem {
 			Animation.properties[key].reset(this);
 		}
 		if (typeof data === 'object') {
-			this.extend(data);
+			this.extend(data, bone_names);
 			if (isApp && Format.animation_files && data.saved_name) {
 				this.saved_name = data.saved_name;
 			}
@@ -47,7 +47,7 @@ export class Animation extends AnimationItem {
 			this.setScopeFromAnimators();
 		}
 	}
-	extend(data) {
+	extend(data, bone_names) {
 		for (var key in Animation.properties) {
 			Animation.properties[key].merge(this, data)
 		}
@@ -105,7 +105,9 @@ export class Animation extends AnimationItem {
 						let uuid = isUUID(key) && key;
 						if (!uuid) {
 							let lowercase_bone_name = key.toLowerCase();
-							let group_match = Group.all.find(group => group.name.toLowerCase() == lowercase_bone_name)
+							let group_match = bone_names instanceof Map
+								? bone_names.get(lowercase_bone_name)
+								: Group.all.find(group => group.name.toLowerCase() == lowercase_bone_name);
 							uuid = group_match ? group_match.uuid : guid();
 						}
 						animator = this.animators[uuid] = new BoneAnimator(uuid, this, animator_blueprint.name);
@@ -1038,11 +1040,8 @@ Animation.getPortableCopy = function(animation) {
 		let portable_animators = {};
 		for (let key in copy.animators) {
 			let animator_blueprint = copy.animators[key];
-			let target = null;
-			if (key != 'effects') {
-				target = Group.all.find(group => group.uuid == key) || Outliner.elements.find(element => element.uuid == key);
-			}
-			portable_animators[target ? target.name : key] = animator_blueprint;
+			let target = key != 'effects' && OutlinerNode.uuids[key];
+			portable_animators[target instanceof OutlinerNode ? target.name : key] = animator_blueprint;
 		}
 		copy.animators = portable_animators;
 	}
@@ -1179,8 +1178,17 @@ Clipbench.pasteAnimation = function() {
 		let pasted = is_selection ? new Map() : null;
 		let is_custom_group = Format.animation_grouping == 'custom' && payload.group_kind == 'custom';
 		Undo.initEdit({animations, animation_controllers});
+		// 同批动画共享目标骨骼索引，按原先 find 的规则优先选择第一个同名组。
+		// 每次粘贴重新取当前工程，避免改名、撤销或切换工程后绑定到旧节点。
+		let bone_names = new Map();
+		if (payload.animations?.length) {
+			for (let group of Group.all) {
+				let name = group.name.toLowerCase();
+				if (!bone_names.has(name)) bone_names.set(name, group);
+			}
+		}
 		(payload.animations || []).forEach(data => {
-			let animation = new Animation(data).add(false);
+			let animation = new Animation(data, bone_names).add(false);
 			if (is_custom_group) animation.group_name = payload.group_name;
 			if (Format.animation_files) animation.saved = false;
 			pasted?.set(data.source_uuid, animation);
@@ -2119,9 +2127,14 @@ Interface.definePanels(function() {
 				}
 				this.$el.querySelector('#animations_list')?.addEventListener('scroll', animationScrollRecord, {passive: true});
 				this.$nextTick(animationScrollRestore);
+				this.syncMultiSelection();
 			},
 			updated() {
 				animationScrollRestore();
+				this.syncMultiSelection();
+			},
+			watch: {
+				multi_selected_ids: 'syncMultiSelection',
 			},
 			data() { return {
 				animations: Animation.all,
@@ -2140,11 +2153,21 @@ Interface.definePanels(function() {
 					this.files_folded[key] = !this.files_folded[key];
 					this.$forceUpdate();
 				},
+				// 多选只改变行样式，不让整个列表重建虚拟节点。折叠、搜索等重绘后补回样式。
+				syncMultiSelection(ids = this.multi_selected_ids, previous) {
+					if (!ids.size && !previous?.size) return;
+					for (let row of this.$el.querySelectorAll('#animations_list .animation')) {
+						row.classList.toggle('multi_selected', ids.has(row.getAttribute('anim_id')));
+					}
+				},
 				clickAnimation(animation, event) {
 					if (settings.community_animation_list_multi_select.value && event && (event.shiftKey || event.ctrlOrCmd || Pressing.overrides.ctrl || Pressing.overrides.shift)) {
 						if (event.shiftKey || Pressing.overrides.shift) {
+							// DOM 决定过滤、折叠和分组后的顺序。只合并一次动画与控制器列表。
+							let by_uuid = new Map();
+							for (let item of AnimationItem.all) by_uuid.set(item.uuid, item);
 							let visible = Array.from(this.$el.querySelectorAll('#animations_list .animation'))
-								.map(node => AnimationItem.all.find(a => a.uuid == node.getAttribute('anim_id')))
+								.map(node => by_uuid.get(node.getAttribute('anim_id')))
 								.filter(a => a);
 							let start_i = visible.indexOf(AnimationItem.last_selected);
 							let end_i = visible.indexOf(animation);
@@ -2443,6 +2466,12 @@ Interface.definePanels(function() {
 				}
 			},
 			computed: {
+				multi_selected_ids() {
+					let ids = new Set();
+					for (let item of this.animations) if (item.multi_selected) ids.add(item.uuid);
+					for (let item of this.animation_controllers) if (item.multi_selected) ids.add(item.uuid);
+					return ids;
+				},
 				files() {
 					const search_term = this.search_enabled && this.search_term.toLowerCase()
 					const filter = (anim) => {
@@ -2572,7 +2601,7 @@ Interface.definePanels(function() {
 						<ul v-if="!files_folded[key]" :class="{indented: !file.hide_head}">
 							<li
 								v-for="animation in file.animations"
-								v-bind:class="{ selected: animation.selected, multi_selected: animation.multi_selected }"
+								v-bind:class="{ selected: animation.selected }"
 								v-bind:anim_id="animation.uuid"
 								class="animation"
 								:key="animation.uuid"
