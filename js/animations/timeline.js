@@ -1,5 +1,6 @@
 import { markerColors } from "../marker_colors";
 import { dragHelper } from "../util/drag_helper";
+import { KeyframeSampling } from "./timeline_animators";
 
 export class TimelineMarker {
 	constructor(data) {
@@ -1139,6 +1140,8 @@ Interface.definePanels(() => {
 					let clientWidth = this.$refs.timeline_body ? this.$refs.timeline_body.clientWidth : 400;
 					let clientHeight = this.$refs.timeline_body ? this.$refs.timeline_body.clientHeight : 400;
 					let keyframes = ba[this.graph_editor_channel];
+					let samples = new KeyframeSampling();
+					let index = samples.getChannel(keyframes);
 					let points = [];
 					let loop_points = [];
 
@@ -1148,15 +1151,17 @@ Interface.definePanels(() => {
 					for (let time = Math.clamp(this.scroll_left - 9, 0, Infinity); time < (clientWidth + this.scroll_left - this.head_width); time += step) {
 						Timeline.time = time / this.size;
 
-						let snap_kf = keyframes.find(kf => Timeline.time <= kf.time && Timeline.time > kf.time - step / this.size );
+						let snap_kf = index
+							? index.snap(Timeline.time, step / this.size)
+							: keyframes.find(kf => Timeline.time <= kf.time && Timeline.time > kf.time - step / this.size);
 						if (snap_kf) {
 							Timeline.time = snap_kf.time;
 						}
 						Animator.resetLastValues();
 						let values = [
-							(this.show_other_graphs || this.graph_editor_axis === 'x') ? ba.interpolate(this.graph_editor_channel, false, 'x') : 0,
-							(this.show_other_graphs || this.graph_editor_axis === 'y') ? ba.interpolate(this.graph_editor_channel, false, 'y') : 0,
-							(this.show_other_graphs || this.graph_editor_axis === 'z') ? ba.interpolate(this.graph_editor_channel, false, 'z') : 0
+							(this.show_other_graphs || this.graph_editor_axis === 'x') ? ba.interpolate(this.graph_editor_channel, false, 'x', samples) : 0,
+							(this.show_other_graphs || this.graph_editor_axis === 'y') ? ba.interpolate(this.graph_editor_channel, false, 'y', samples) : 0,
+							(this.show_other_graphs || this.graph_editor_axis === 'z') ? ba.interpolate(this.graph_editor_channel, false, 'z', samples) : 0
 						];
 						let value = values[this.graph_editor_axis_number];
 						if (snap_kf) snap_kf.display_value = value;

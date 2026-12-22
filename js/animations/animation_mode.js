@@ -7,6 +7,7 @@ import { openMolangEditor, molangVariableMenuEntries } from "./molang_editor";
 import { getRegisteredCustomMolangs } from "../util/molang";
 import { getMolangVariableReferenceIndex, getMolangReferenceLabel, jumpToMolangReference, scanMolangVariableNames } from "./molang_references";
 import './mirror_animating'
+import { KeyframeSampling } from './timeline_animators';
 
 // 轨迹每次都重新采样。点数不变时可原地更新显存缓冲，变长时须先释放旧几何体。
 function updateTrailPositions(object, positions) {
@@ -280,6 +281,7 @@ export const Animator = {
 			})
 		}
 
+		let samples = new KeyframeSampling();
 		function displayTime(time) {
 			Timeline.time = time;
 			let multiplier = animation.blend_weight ? Math.clamp(Animator.MolangParser.parse(animation.blend_weight), 0, Infinity) : 1;
@@ -292,11 +294,11 @@ export const Animator = {
 				if (mesh.fix_position) mesh.position.copy(mesh.fix_position)
 
 				if (node instanceof NullObject) {
-					if (!ba.muted.position) ba.displayPosition(ba.interpolate('position'), multiplier);
+					if (!ba.muted.position) ba.displayPosition(ba.interpolate('position', false, undefined, samples), multiplier);
 				} else {
 					if (mesh.fix_scale) mesh.scale.copy(mesh.fix_scale);
 					else mesh.scale.x = mesh.scale.y = mesh.scale.z = 1;
-					ba.displayFrame(multiplier);
+					ba.displayFrame(multiplier, samples);
 				}
 			})
 			target.mesh.updateWorldMatrix(true, false)

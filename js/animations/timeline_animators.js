@@ -223,6 +223,61 @@ GeneralAnimator.addChannel = function (channel, options) {
 	})
 	Timeline.vue.$forceUpdate();
 }
+// 仅在一次同步轨迹或曲线采样内使用，既不重排原通道，也不跨编辑复用。
+class ChannelTimeIndex {
+	constructor(frames) {
+		this.sorted = frames;
+		if (frames.some((kf, i) => i && kf.time < frames[i - 1].time)) {
+			this.sorted = frames.slice().sort((a, b) => a.time - b.time);
+			this.order = new Map(frames.map((kf, i) => [kf, i]));
+		}
+	}
+	lowerBound(time) {
+		let lo = 0, hi = this.sorted.length;
+		while (lo < hi) {
+			let mid = (lo + hi) >>> 1;
+			if (this.sorted[mid].time < time) lo = mid + 1;
+			else hi = mid;
+		}
+		return lo;
+	}
+	// 同时间码的前帧也要取原通道中的第一帧，保留完整排序供 Catmull-Rom 取邻点。
+	previousIndex(next) {
+		let prev = next - 1;
+		if (prev > 0 && this.sorted[prev - 1].time === this.sorted[prev].time) {
+			return this.lowerBound(this.sorted[prev].time);
+		}
+		return prev;
+	}
+	snap(time, width) {
+		let i = this.lowerBound(time);
+		let first = this.sorted[i];
+		if (!first || time <= first.time - width) return;
+		// 一个像素区间可有多帧。原 find 按通道顺序命中，并非总取最早时间。
+		if (this.order) {
+			for (i++; i < this.sorted.length && time > this.sorted[i].time - width; i++) {
+				if (this.order.get(this.sorted[i]) < this.order.get(first)) first = this.sorted[i];
+			}
+		}
+		return first;
+	}
+}
+
+export class KeyframeSampling {
+	constructor() {
+		this.channels = new Map();
+	}
+	getChannel(frames) {
+		// 插值回调可以动态替换帧或修改通道，此时沿用逐次查找。
+		if (!frames.length || Blockbench.events.interpolate_keyframes?.length) return;
+		if (!this.channels.has(frames)) {
+			let index = frames.every(kf => Number.isFinite(kf.time)) ? new ChannelTimeIndex(frames) : null;
+			this.channels.set(frames, index);
+		}
+		return this.channels.get(frames);
+	}
+}
+
 export class BoneAnimator extends GeneralAnimator {
 	constructor(uuid, animation, name) {
 		super(uuid, animation);
@@ -434,7 +489,7 @@ export class BoneAnimator extends GeneralAnimator {
 		bone.scale.z *= (1 + (arr[2] - 1) * multiplier) || 0.00001;
 		return this;
 	}
-	interpolate(channel, allow_expression, axis) {
+	interpolate(channel, allow_expression, axis, samples) {
 		let time = this.animation.time;
 		let before = false;
 		let after = false;
@@ -462,17 +517,28 @@ export class BoneAnimator extends GeneralAnimator {
 			}
 		}
 
-		for (let keyframe of this[channel]) {
-			let kf_time = keyframe.time;
-			if (kf_time < time) {
-				if (!before || kf_time > before_time) {
-					before = keyframe
-					before_time = before.time;
-				}
-			} else {
-				if (!after || kf_time < after_time) {
-					after = keyframe
-					after_time = after.time;
+		let index = samples instanceof KeyframeSampling && samples.getChannel(this[channel]);
+		let before_index;
+		if (index && Number.isFinite(time)) {
+			let next = index.lowerBound(time);
+			before_index = index.previousIndex(next);
+			before = index.sorted[before_index];
+			after = index.sorted[next];
+			if (before) before_time = before.time;
+			if (after) after_time = after.time;
+		} else {
+			for (let keyframe of this[channel]) {
+				let kf_time = keyframe.time;
+				if (kf_time < time) {
+					if (!before || kf_time > before_time) {
+						before = keyframe
+						before_time = before.time;
+					}
+				} else {
+					if (!after || kf_time < after_time) {
+						after = keyframe
+						after_time = after.time;
+					}
 				}
 			}
 		}
@@ -556,8 +622,8 @@ export class BoneAnimator extends GeneralAnimator {
 
 			} else if (before.interpolation === catmullrom || after.interpolation === catmullrom) {
 
-				let sorted = this[channel].slice().sort((kf1, kf2) => (kf1.time - kf2.time));
-				let before_index = sorted.indexOf(before);
+				let sorted = index?.sorted || this[channel].slice().sort((kf1, kf2) => (kf1.time - kf2.time));
+				if (!index || sorted[before_index] !== before) before_index = sorted.indexOf(before);
 				let before_plus = sorted[before_index - 1];
 				let after_plus = sorted[before_index + 2];
 				if (this.animation.loop == 'loop' && sorted.length >= 3) {
@@ -601,14 +667,14 @@ export class BoneAnimator extends GeneralAnimator {
 		}
 		return false;
 	}
-	displayFrame(multiplier = 1) {
+	displayFrame(multiplier = 1, samples) {
 		if (!this.doRender()) return;
 		this.getGroup()
 		Animator.MolangParser.context.animation = this.animation;
 
-		if (!this.muted.rotation) this.displayRotation(this.interpolate('rotation'), multiplier)
-		if (!this.muted.position) this.displayPosition(this.interpolate('position'), multiplier)
-		if (!this.muted.scale) this.displayScale(this.interpolate('scale'), multiplier)
+		if (!this.muted.rotation) this.displayRotation(this.interpolate('rotation', false, undefined, samples), multiplier)
+		if (!this.muted.position) this.displayPosition(this.interpolate('position', false, undefined, samples), multiplier)
+		if (!this.muted.scale) this.displayScale(this.interpolate('scale', false, undefined, samples), multiplier)
 
 		for (let channel in this.channels) {
 			let channel_config = this.channels[channel];
@@ -795,18 +861,18 @@ class ArmatureBoneAnimator extends BoneAnimator {
 		bone.scale.z *= (1 + (arr[2] - 1) * multiplier) || 0.00001;
 		return this;
 	}
-	displayFrame(multiplier = 1) {
+	displayFrame(multiplier = 1, samples) {
 		if (!this.doRender()) return;
 		this.getElement()
 
 		if (!this.muted.position) {
-			this.displayPosition(this.interpolate('position'), multiplier);
+			this.displayPosition(this.interpolate('position', false, undefined, samples), multiplier);
 		}
 		if (!this.muted.rotation) {
-			this.displayRotation(this.interpolate('rotation'), multiplier);
+			this.displayRotation(this.interpolate('rotation', false, undefined, samples), multiplier);
 		}
 		if (!this.muted.scale) {
-			this.displayScale(this.interpolate('scale'), multiplier);
+			this.displayScale(this.interpolate('scale', false, undefined, samples), multiplier);
 		}
 		this.element.scene_object.matrixWorldNeedsUpdate = true;
 	}
