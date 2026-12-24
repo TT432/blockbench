@@ -10,6 +10,13 @@ interface ChangelogEntry {
 
 const COMMUNITY_CHANGELOG: ChangelogEntry[] = [
 	{
+		version: '5.4.41',
+		date: '2026-12-24',
+		changes: [
+			'开启「按范围批量重命名」后，分组、方块等大纲节点也能在「工具 → 批量重命名」里使用「查找/替换」。替换栏留空即可删除匹配的文字（#447）',
+		],
+	},
+	{
 		version: '5.4.40',
 		date: '2026-12-24',
 		changes: [
