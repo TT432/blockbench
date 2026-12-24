@@ -1027,7 +1027,7 @@
 	"dialog.scoped_bulk_rename.find_replace": "查找/替换",
 	"dialog.scoped_bulk_rename.find": "查找",
 	"dialog.scoped_bulk_rename.replacement": "替换为",
-	"dialog.scoped_bulk_rename.replacement.desc": "区分大小写，替换所有匹配的文字。留空可删除匹配的文字。若替换后名称为空，则跳过该动画。",
+	"dialog.scoped_bulk_rename.replacement.desc": "区分大小写，替换所有匹配的文字。留空可删除匹配的文字。若替换后名称为空，则跳过该项。",
 	"dialog.scoped_bulk_rename.animations": "选中动画",
 	"dialog.scoped_bulk_rename.groups": "所在动画组",
 	"dialog.scoped_bulk_rename.files": "所在文件",

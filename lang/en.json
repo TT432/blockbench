@@ -920,7 +920,7 @@
 	"dialog.scoped_bulk_rename.find_replace": "Find and Replace",
 	"dialog.scoped_bulk_rename.find": "Find",
 	"dialog.scoped_bulk_rename.replacement": "Replace with",
-	"dialog.scoped_bulk_rename.replacement.desc": "Replace all occurrences of the exact text, matching case. Leave blank to remove the text. Animations whose names would be empty are skipped.",
+	"dialog.scoped_bulk_rename.replacement.desc": "Replace all occurrences of the exact text, matching case. Leave blank to remove the text. Items whose names would be empty are skipped.",
 	"dialog.scoped_bulk_rename.animations": "Selection",
 	"dialog.scoped_bulk_rename.groups": "Same groups",
 	"dialog.scoped_bulk_rename.files": "Same files",

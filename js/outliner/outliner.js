@@ -805,11 +805,34 @@ function bulkRenameFields(initial_name) {
 		},
 	};
 }
+function scopedRenameFields() {
+	let fields = bulkRenameFields('');
+	fields.mode.options.find_replace = 'dialog.scoped_bulk_rename.find_replace';
+	return {
+		...fields,
+		find: {
+			label: 'dialog.scoped_bulk_rename.find', type: 'text', value: '',
+			condition: form => form.mode == 'find_replace',
+		},
+		replacement: {
+			label: 'dialog.scoped_bulk_rename.replacement', type: 'text', value: '',
+			description: 'dialog.scoped_bulk_rename.replacement.desc',
+			condition: form => form.mode == 'find_replace',
+		},
+	};
+}
+function replacedName(node, form) {
+	if (!form.find) return '';
+	let name = node.name.split(form.find).join(form.replacement || '');
+	return name != node.name && name.trim() ? name : '';
+}
 function applyBulkRename(nodes, kind, result) {
 	let mode = result.mode;
 	let name = (result.base_name || '').trim();
 	let affix = result.affix || '';
-	if (mode == 'replace' ? !name : !affix) return false;
+	if (mode == 'find_replace') {
+		if (kind != 'scoped' || !Settings.get('community_scoped_bulk_rename')) return false;
+	} else if (mode == 'replace' ? !name : !affix) return false;
 
 	if (kind == 'scoped') {
 		Undo.initEdit({
@@ -827,6 +850,8 @@ function applyBulkRename(nodes, kind, result) {
 			}).replace(/\$+/g, val => {
 				return (i+1).toDigitString(val.length)
 			});
+		} else if (mode == 'find_replace') {
+			node.name = replacedName(node, result);
 		} else if (mode == 'prefix') {
 			node.name = affix + node.name;
 		} else {
@@ -866,7 +891,8 @@ function openScopedBulkRename() {
 	let count = Interface.createElement('div', {class: 'small_text'});
 	function targets(form) {
 		let candidates = form.scope == 'project' ? project : descendants;
-		return candidates.filter(node => form.types[node.type]);
+		return candidates.filter(node => form.types[node.type]
+			&& (form.mode != 'find_replace' || replacedName(node, form)));
 	}
 	new Dialog({
 		id: 'scoped_bulk_rename',
@@ -886,7 +912,7 @@ function openScopedBulkRename() {
 				label: 'dialog.select.type', type: 'inline_multi_select', options: types,
 				value: Object.fromEntries(Object.keys(types).map(type => [type, true])),
 			},
-			...bulkRenameFields(''),
+			...scopedRenameFields(),
 		},
 		lines: [count],
 		onOpen() {
@@ -939,9 +965,8 @@ function openAnimationBulkRename() {
 		let changes = Animation.planBulkRename(targets, form);
 		return {targets, changes};
 	}
-	let fields = bulkRenameFields('');
+	let fields = scopedRenameFields();
 	fields.base_name.description = 'dialog.scoped_bulk_rename.numbering';
-	fields.mode.options.find_replace = 'dialog.scoped_bulk_rename.find_replace';
 	new Dialog({
 		id: 'scoped_bulk_rename',
 		title: 'dialog.scoped_bulk_rename.animation_title',
@@ -953,15 +978,6 @@ function openAnimationBulkRename() {
 				options: scopes,
 			},
 			...fields,
-			find: {
-				label: 'dialog.scoped_bulk_rename.find', type: 'text', value: '',
-				condition: form => form.mode == 'find_replace',
-			},
-			replacement: {
-				label: 'dialog.scoped_bulk_rename.replacement', type: 'text', value: '',
-				description: 'dialog.scoped_bulk_rename.replacement.desc',
-				condition: form => form.mode == 'find_replace',
-			},
 		},
 		lines: [count, preview],
 		onOpen() {
