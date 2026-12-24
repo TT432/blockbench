@@ -3234,7 +3234,14 @@ span.controller_state_section_info {
 		stroke: var(--color-uv-unselected);
 		stroke-width: var(--uv-line-width);
 	}
-	.mesh_uv_face:hover polygon {
+	.mesh_uv_background {
+		inset: 0;
+		width: 100%;
+		height: 100%;
+		overflow: visible;
+	}
+	.mesh_uv_face.selected:hover polygon,
+	.mesh_uv_background polygon:hover {
 		stroke: var(--color-uv-hover);
 		fill: var(--color-uv-background-hover);
 	}

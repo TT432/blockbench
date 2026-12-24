@@ -801,7 +801,7 @@ function bulkRenameFields(initial_name) {
 			type: 'text',
 			value: '',
 			description: 'dialog.bulk_rename.affix.desc',
-			condition: form => form.mode != 'replace',
+			condition: form => form.mode == 'prefix' || form.mode == 'suffix',
 		},
 	};
 }
@@ -941,6 +941,7 @@ function openAnimationBulkRename() {
 	}
 	let fields = bulkRenameFields('');
 	fields.base_name.description = 'dialog.scoped_bulk_rename.numbering';
+	fields.mode.options.find_replace = 'dialog.scoped_bulk_rename.find_replace';
 	new Dialog({
 		id: 'scoped_bulk_rename',
 		title: 'dialog.scoped_bulk_rename.animation_title',
@@ -952,6 +953,15 @@ function openAnimationBulkRename() {
 				options: scopes,
 			},
 			...fields,
+			find: {
+				label: 'dialog.scoped_bulk_rename.find', type: 'text', value: '',
+				condition: form => form.mode == 'find_replace',
+			},
+			replacement: {
+				label: 'dialog.scoped_bulk_rename.replacement', type: 'text', value: '',
+				description: 'dialog.scoped_bulk_rename.replacement.desc',
+				condition: form => form.mode == 'find_replace',
+			},
 		},
 		lines: [count, preview],
 		onOpen() {

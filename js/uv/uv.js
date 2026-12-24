@@ -2788,6 +2788,20 @@ Interface.definePanels(function() {
 			return UVEditor.vue[method_name](...args);
 		};
 	}
+	// #448 未选中的面共用一个 SVG，避免浏览器为每个面单独布局一个视口。
+	uv_editor_element_methods.meshLayers = function() {
+		const select_all = this.mode != 'paint' && this.element.getTypeBehavior('select_faces') == false;
+		const selected = new Set(this.mode == 'paint' ? [] : UVEditor.getSelectedFaces(this.element));
+		const only_selected = this.display_uv == 'selected_faces' && this.mode != 'paint';
+		const layers = {background: {}, foreground: {}};
+		for (const key in this.element.faces) {
+			const face = this.element.faces[key];
+			const active = select_all || selected.has(key);
+			if (face.vertices.length < 3 || (only_selected && !active) || face.getTexture() != this.texture) continue;
+			(active ? layers.foreground : layers.background)[key] = face;
+		}
+		return layers;
+	};
 	const UVEditorElement = {
 		name: 'uv-editor-element',
 		props: ['element', 'texture', 'mode', 'display_uv', 'cube_uv_rotation', 'face_names', 'mappable', 'revision'],
@@ -2846,11 +2860,14 @@ Interface.definePanels(function() {
 					<div v-if="element.size(1, 'box_uv') > 0 && element.size(0, 'box_uv') > 0" :style="{left: toPixels(element.size(2, 'box_uv')*2 + element.size(0, 'box_uv'), -1), top: toPixels(element.size(2, 'box_uv'), -1), width: toPixels(element.size(0, 'box_uv'), 2), height: toPixels(element.size(1, 'box_uv'), 2)}" />
 				</div>
 
-				<template v-if="element.type == 'mesh'">
-					<div class="mesh_uv_face uv_face"
-						v-for="(face, key) in element.faces" :key="element.uuid + ':' + key"
-						v-if="face.vertices.length > 2 && (display_uv !== 'selected_faces' || mode == 'paint' || isFaceSelected(element, key)) && face.getTexture() == texture"
-						:class="{selected: isFaceSelected(element, key)}"
+				<template v-for="layers in (element.type == 'mesh' ? [meshLayers()] : [])">
+					<svg class="mesh_uv_face mesh_uv_background uv_face"
+						@mousedown.prevent="dragFace(element, $event.target.dataset.face, $event)"
+						@touchstart.prevent="dragFace(element, $event.target.dataset.face, $event)">
+						<polygon v-for="(face, key) in layers.background" :key="key" :data-face="key" :points="getMeshFaceOutline(face, true)" />
+					</svg>
+					<div class="mesh_uv_face uv_face selected"
+						v-for="(face, key) in layers.foreground" :key="element.uuid + ':' + key"
 						@mousedown.prevent="dragFace(element, key, $event)"
 						@touchstart.prevent="dragFace(element, key, $event)"
 						:style="{
@@ -2863,7 +2880,7 @@ Interface.definePanels(function() {
 						<svg>
 							<polygon :points="getMeshFaceOutline(face)" />
 						</svg>
-						<template v-if="mode == 'uv' && isFaceSelected(element, key)">
+						<template v-if="mode == 'uv'">
 							<div class="uv_mesh_vertex" v-for="(key, index) in face.vertices"
 								:class="{main_corner: index == 0, selected: element.getSelectedVertices().includes(key)}"
 								@mousedown.prevent.stop="dragVertices(element, key, $event)" @touchstart.prevent.stop="dragVertices(element, key, $event)"
@@ -4390,18 +4407,17 @@ Interface.definePanels(function() {
 						? this.all_mappable_elements
 						: this.mappable_elements;
 				},
-				getMeshFaceOutline(face) {
+				getMeshFaceOutline(face, absolute = false) {
 					let coords = [];
-					let uv_offset = [
-						-this.getMeshFaceCorner(face, 0),
-						-this.getMeshFaceCorner(face, 1),
-					]
 					let uv_factor = this.uv_resolution[0] / this.inner_width;
+					let x = absolute ? 0 : this.getMeshFaceCorner(face, 0);
+					let y = absolute ? 0 : this.getMeshFaceCorner(face, 1);
+					let padding = absolute ? 0 : 1;
 					face.getSortedVertices().forEach(key => {
 						let UV = face.uv[key];
 						coords.push(
-							Math.roundTo((UV[0] + uv_offset[0]) / uv_factor + 1, 4) + ',' +
-							Math.roundTo((UV[1] + uv_offset[1]) / uv_factor + 1, 4)
+							Math.roundTo((UV[0] - x) / uv_factor + padding, 4) + ',' +
+							Math.roundTo((UV[1] - y) / uv_factor + padding, 4)
 						)
 					})
 					return coords.join(' ');

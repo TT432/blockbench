@@ -674,6 +674,11 @@ export const Vertexsnap = {
 			hit_max[0] = target.box.max.x; hit_max[1] = target.box.max.y; hit_max[2] = target.box.max.z;
 			let t_enter = -Infinity;
 			let t_exit = Infinity;
+			// #449：两条斜棱刚好相切时，坐标变换的舍入误差可能让进入时间略晚于离开时间。
+			// 沿线段只容许 1e-9 的局部距离误差，避免长棱跨过实际间隙。
+			let length = local_start.distanceTo(local_end);
+			if (!length) return;
+			let t_epsilon = 1e-9 / length;
 			for (let axis = 0; axis < 3; axis++) {
 				let p0 = hit_p0[axis];
 				let delta = hit_p1[axis] - p0;
@@ -693,19 +698,18 @@ export const Vertexsnap = {
 				}
 				if (ta > t_enter) t_enter = ta;
 				if (tb < t_exit) t_exit = tb;
-				if (t_enter > t_exit) return;
+				if (t_enter > t_exit + t_epsilon) return;
 			}
 			// 只有落在 0..1 内的进/出点才是线段与盒面的真实交点；
 			// 线段整段在盒内时进出点都在区间外，不产生交点
-			let length = local_start.distanceTo(local_end);
-			let first = t_enter >= 0 && t_enter <= 1;
-			let second = t_exit >= 0 && t_exit <= 1 && (t_exit - t_enter)*length > INTERSECTION_EPSILON;
+			let first = t_enter >= -t_epsilon && t_enter <= 1 + t_epsilon;
+			let second = t_exit >= -t_epsilon && t_exit <= 1 + t_epsilon && (!first || (t_exit - t_enter)*length > INTERSECTION_EPSILON);
 			if (!first && !second) return;
 			for (let pass = 0; pass < 2; pass++) {
 				if (pass === 1 && !second) return;
 				if (!first && pass === 0) continue;
 				if (added >= INTERSECTION_MAX_POINTS) return;
-				let t = pass === 0 ? t_enter : t_exit;
+				let t = Math.max(0, Math.min(1, pass === 0 ? t_enter : t_exit));
 				hit_world_point.set(
 					hit_p0[0] + (hit_p1[0] - hit_p0[0])*t,
 					hit_p0[1] + (hit_p1[1] - hit_p0[1])*t,

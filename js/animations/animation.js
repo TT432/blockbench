@@ -1100,7 +1100,18 @@ Animation.planBulkRename = function(rows, form) {
 	if (!Settings.get('community_scoped_bulk_rename')) return [];
 	let base = (form.base_name || '').trim();
 	let affix = form.affix || '';
-	if (form.mode == 'replace' ? !base : !affix.trim()) return [];
+	let replacements = new Map();
+	if (form.mode == 'find_replace') {
+		if (!form.find) return [];
+		// 先排除不改名的动画，避免重名处理把它们的原名分给其他动画。
+		rows = rows.filter(({animation}) => {
+			let name = animation.name.split(form.find).join(form.replacement || '');
+			if (!name.trim() || name == animation.name) return false;
+			replacements.set(animation, name);
+			return true;
+		});
+		if (!rows.length) return [];
+	} else if (form.mode == 'replace' ? !base : !affix.trim()) return [];
 	let targets = new Set(rows.map(row => row.animation));
 	let files = new Map();
 	for (let animation of Animation.all) {
@@ -1113,7 +1124,9 @@ Animation.planBulkRename = function(rows, form) {
 	let changes = [];
 	rows.forEach(({animation, index}, i) => {
 		let name;
-		if (form.mode == 'replace') {
+		if (form.mode == 'find_replace') {
+			name = replacements.get(animation);
+		} else if (form.mode == 'replace') {
 			name = base.replace(/%+|\$+/g, token =>
 				((token[0] == '%' ? index : i) + 1).toDigitString(token.length));
 		} else {
