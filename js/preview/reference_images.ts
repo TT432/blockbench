@@ -144,7 +144,12 @@ export class ReferenceImage {
 			let was_image_loaded = this.image_is_loaded;
 			this.image_is_loaded = true;
 
-			if (this.is_video && this.video) this.video.pause();
+			if (this.is_video && this.video) {
+				this.video.pause();
+				this.video._loading = false;
+				// 首次预览可能早于视频就绪。暂停的时间轴不会主动再发一帧。
+				if (Modes.animate && ReferenceImage.active.includes(this)) syncReferenceVideo(this);
+			}
 
 			if (this.auto_aspect_ratio) {
 				let original_size = this.size.slice();
@@ -1552,28 +1557,31 @@ SharedActions.add('delete', {
 	}
 })
 
-Blockbench.on('display_animation_frame', () => {
-	ReferenceImage.active.forEach(ref => {
-		if (ref.is_video && ref.visibility && ref.sync_to_timeline && !ref.video._loading) {
-			ref.video._loading = true;
-			ref.video.ontimeupdate = () => {
-				ref.video._loading = false;
-			}
+function syncReferenceVideo(ref: ReferenceImage) {
+	if (!ref.is_video || !ref.visibility || !ref.sync_to_timeline || ref.video._loading) return;
+	let video = ref.video;
+	// #450：缺失或尚未加载的参考视频没有有效时长。写入 NaN 会中断首次
+	// 动画预览和面板切换，还会让 _loading 一直等不到 timeupdate。
+	if (!Number.isFinite(video.duration) || video.duration <= 0 || !Number.isFinite(Timeline.time)) return;
+	let video_time = Math.max(0, Timeline.time - 0.02) % video.duration;
+	video._loading = true;
+	video.ontimeupdate = () => {
+		video._loading = false;
+	}
 
-			let video_time = Math.max(0, Timeline.time - 0.02) % ref.video.duration;
-			if (Timeline.playing) {
-				ref.video.playbackRate = Timeline.playback_speed/100;
-				if (Math.abs(ref.video.currentTime - video_time + 0.02) > 0.05) {
-					ref.video.currentTime = video_time;
-				}
-				if (ref.video.paused) ref.video.play();
-
-			} else {
-				ref.video.currentTime = video_time;
-				if (!ref.video.paused) ref.video.pause();
-			}
+	if (Timeline.playing) {
+		video.playbackRate = Timeline.playback_speed/100;
+		if (Math.abs(video.currentTime - video_time + 0.02) > 0.05) {
+			video.currentTime = video_time;
 		}
-	})
+		if (video.paused) video.play();
+	} else {
+		video.currentTime = video_time;
+		if (!video.paused) video.pause();
+	}
+}
+Blockbench.on('display_animation_frame', () => {
+	ReferenceImage.active.forEach(syncReferenceVideo);
 })
 Blockbench.on('timeline_pause', () => {
 	ReferenceImage.active.forEach(ref => {

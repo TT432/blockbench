@@ -852,7 +852,13 @@ export const Animator = {
 			console.error('Error in animation preview post-pose steps:', error);
 		}
 
-		Blockbench.dispatchEvent('display_animation_frame', {in_loop});
+		// #450：选中首个动画时已应用姿态，面板还没切换。预览监听器出错时
+		// 保留原始堆栈，并让选中流程继续完成时间轴与工具栏的初始化。
+		try {
+			Blockbench.dispatchEvent('display_animation_frame', {in_loop});
+		} catch (error) {
+			console.error('Error in display_animation_frame listener:', error);
+		}
 	},
 	particle_effects: {},
 	loadParticleEmitter(path, content) {
