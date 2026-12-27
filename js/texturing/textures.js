@@ -43,7 +43,6 @@ export class Texture {
 			Texture.properties[key].reset(this);
 		}
 		//meta
-		this.source = ''
 		this.selected = false
 		this.multi_selected = false
 		this.show_icon = true
@@ -71,6 +70,28 @@ export class Texture {
 			}
 		});
 
+		// #451：保留插件可枚举的 source。Vue 缩略图订阅同一个 URL，
+		// 但渲染时只读上次完成的预览，避免每一笔都强制同步编码。
+		let preview = Vue.observable({source: ''});
+		Object.defineProperties(this, {
+			source: {
+				enumerable: true,
+				get() {
+					if (this._static.properties.pending_source) {
+						this.source = this.canvas.toDataURL('image/png');
+						this.updateImageFromCanvas();
+					}
+					return preview.source;
+				},
+				set(value) {
+					delete this._static.properties.pending_source;
+					if (this.img && value !== preview.source) delete this.img.update_from_canvas;
+					preview.source = value;
+				}
+			},
+			preview_source: {get: () => preview.source}
+		});
+
 		if (typeof data === 'object') {
 			this.extend(data);
 			if (this.layers_enabled) {
@@ -93,6 +114,8 @@ export class Texture {
 		let tex = new THREE.Texture(this.canvas);
 		tex.magFilter = THREE.NearestFilter // Pixelated rendering
 		tex.minFilter = THREE.NearestFilter // Distance
+		// 最近邻采样不使用 mipmap，画笔每次上传像素都不必重建整条缩略图链。
+		tex.generateMipmaps = false;
 		tex.name = this.name;
 		img.tex = tex;
 
@@ -124,6 +147,7 @@ export class Texture {
 				tex = new THREE.Texture(this.canvas);
 				tex.magFilter = mat.map.magFilter;
 				tex.minFilter = mat.map.minFilter;
+				tex.generateMipmaps = mat.map.generateMipmaps;
 				tex.wrapS = mat.map.wrapS;
 				tex.wrapT = mat.map.wrapT;
 				tex.name = this.name;
@@ -131,7 +155,8 @@ export class Texture {
 				mat.uniforms.map.value = tex;
 				if (Canvas.layered_material) Canvas.updateLayeredTextures();
 			}
-			tex.needsUpdate = true;
+			// 画布编辑已经通知过材质。相同尺寸的预览图解码完成时不重复上传。
+			if (dimensions_changed || !img.update_from_canvas) tex.needsUpdate = true;
 
 			self.width = tex.width = img.naturalWidth;
 			self.height = tex.height = img.naturalHeight;
@@ -2148,17 +2173,17 @@ export class Texture {
 				let canvas = document.createElement('canvas')
 				let ctx = canvas.getContext('2d');
 				if (form.round_up) {
-					canvas.width = Math.getNextPower(this.img.naturalWidth);
-					canvas.height = Math.getNextPower(this.img.naturalHeight);
+					canvas.width = Math.getNextPower(this.width);
+					canvas.height = Math.getNextPower(this.height);
 				} else {
-					canvas.width = this.img.naturalWidth;
-					canvas.height = this.img.naturalHeight;
+					canvas.width = this.width;
+					canvas.height = this.height;
 				}
 				if (form.flip_y) {
 					ctx.translate( 0, canvas.height );
 					ctx.scale( 1, - 1 );
 				}
-				ctx.drawImage(this.img, 0, 0, this.img.naturalWidth, this.img.naturalHeight);
+				ctx.drawImage(this.canvas, 0, 0, this.width, this.height);
 		
 				let data = ctx.getImageData(0, 0, canvas.width, canvas.height);
 
@@ -2197,6 +2222,29 @@ export class Texture {
 		}).show();
 	}
 	// Editing
+	queueLayerSourceUpdate() {
+		// 单张贴图只允许一项编码在途。新笔画合并到下一次，撤销、替换及同步
+		// 读取都会使旧结果失效，不能让旧 PNG 覆盖新的 source。
+		let state = this._static.properties;
+		let revision = state.pending_source = {};
+		if (state.encoding_source) return;
+		state.encoding_source = true;
+		let finish = source => {
+			delete state.encoding_source;
+			if (state.pending_source !== revision) {
+				if (state.pending_source) this.queueLayerSourceUpdate();
+				return;
+			}
+			this.source = source || this.canvas.toDataURL('image/png');
+			this.updateImageFromCanvas();
+		};
+		this.canvas.toBlob(blob => {
+			if (!blob || state.pending_source !== revision) return finish();
+			let reader = new FileReader();
+			reader.onloadend = () => finish(reader.result);
+			reader.readAsDataURL(blob);
+		}, 'image/png');
+	}
 	getDataURL() {
 		if (isApp && !this.internal) {
 			return this.canvas.toDataURL('image/png', 1);
@@ -2232,12 +2280,13 @@ export class Texture {
 				})
 				continue;
 			}
-			this.ctx.filter = `opacity(${layer.opacity / 100})`;
+			// #451：opacity(1) 仍会创建整图滤镜中间层，3072² 贴图每笔都要为此付出开销。
+			this.ctx.filter = layer.opacity === 100 ? 'none' : `opacity(${layer.opacity / 100})`;
 			this.ctx.globalCompositeOperation = Painter.getBlendModeCompositeOperation(layer.blend_mode);
 			this.ctx.imageSmoothingEnabled = false;
 			this.ctx.drawImage(layer.canvas, layer.offset[0], layer.offset[1], layer.scaled_width, layer.scaled_height);
 		}
-		this.ctx.filter = '';
+		this.ctx.filter = 'none';
 		this.ctx.globalCompositeOperation = 'source-over';
 
 		if (!Format.image_editor && this.getMaterial()) {
@@ -2251,8 +2300,12 @@ export class Texture {
 		if (UVEditor.vue.texture == this) UVEditor.updateOverlayCanvas();
 		this.refreshTranslucency();
 	}
-	updateChangesAfterEdit() {
-		if (this.layers_enabled) {
+	updateChangesAfterEdit(options) {
+		if (this.layers_enabled && options?.layer_composited) {
+			// Painter.edit 已在本次落笔时合成并更新了 3D 和 UV 画布。
+			this.internal = true;
+			this.queueLayerSourceUpdate();
+		} else if (this.layers_enabled) {
 			this.updateLayerChanges(true);
 		} else {
 			if (!this.internal) this.convertToInternal();
@@ -2537,7 +2590,7 @@ export class Texture {
 					Undo.initEdit({textures: [target], bitmap: true});
 
 					target.edit((canvas, {ctx}) => {
-						ctx.drawImage(texture.img, 0, 0);
+						ctx.drawImage(texture.canvas, 0, 0);
 					}, {no_undo: true})
 
 					Undo.finishEdit('Merged textures')
@@ -3353,7 +3406,7 @@ Interface.definePanels(function() {
 			>
 				<i v-if="texture.getGroup()?.is_material" class="material-icons icon pbr_channel_icon">{{ pbr_channels[texture.pbr_channel].icon }}</i>
 				<div class="texture_icon_wrapper">
-					<img v-bind:texid="texture.id" v-bind:src="texture.source" class="texture_icon" width="48px" alt="" v-if="texture.show_icon" :style="{marginTop: getTextureIconOffset(texture)}" />
+					<img v-bind:texid="texture.id" v-bind:src="texture.preview_source" class="texture_icon" width="48px" alt="" v-if="texture.show_icon" :style="{marginTop: getTextureIconOffset(texture)}" />
 					<i class="material-icons texture_error" v-bind:title="texture.getErrorMessage()" v-if="texture.error">priority_high</i>
 					<i class="texture_movie fa fa_big fa-film" title="Animated Texture" v-if="texture.frameCount > 1"></i>
 				</div>
@@ -3674,7 +3727,7 @@ Interface.definePanels(function() {
 										class="texture_mini_icon"
 										:title="texture.name"
 									>
-										<img :src="texture.source" class="texture_icon" width="24px" height="24px" alt="" v-if="texture.show_icon" />
+										<img :src="texture.preview_source" class="texture_icon" width="24px" height="24px" alt="" v-if="texture.show_icon" />
 									</li>
 								</ul>
 								<div class="in_list_button" @click.stop="addTextureToGroup(texture_group)" v-if="!texture_group.folded">

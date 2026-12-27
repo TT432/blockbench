@@ -7,6 +7,14 @@ function indexKeyframes(animator) {
 	return by_uuid;
 }
 
+// #452：按写入区域保存大图层。每个块在本笔首次写入前、收笔后各读一次。
+const paint_tile_size = 64;
+function readPaintTile(ctx, x, y) {
+	let width = Math.min(paint_tile_size, ctx.canvas.width - x);
+	let height = Math.min(paint_tile_size, ctx.canvas.height - y);
+	return {x, y, image_data: ctx.getImageData(x, y, width, height)};
+}
+
 export class UndoSystem {
 	constructor() {
 		this.index = 0;
@@ -337,6 +345,18 @@ export function serializeUndoSave(save) {
 		}
 		if (stripped) serialized.textures = stripped;
 	}
+	if (save?.layers) {
+		for (let uuid in save.layers) {
+			let copy = save.layers[uuid];
+			if (!copy.tiles?.[0]?.image_data) continue;
+			if (serialized.layers === save.layers) serialized.layers = {...save.layers};
+			// 每块最多 16 KiB，跨窗口时编码为字符串，避免为每个字节创建一个 JSON 数字。
+			let tiles = copy.tiles.map(({x, y, image_data}) => ({
+				x, y, width: image_data.width, height: image_data.height, data: btoa(String.fromCharCode(...image_data.data))
+			}));
+			serialized.layers[uuid] = {...copy, tiles};
+		}
+	}
 	const aspects = save?.aspects;
 	if (aspects?.element_fields || aspects?.group_fields) {
 		serialized.aspects = {};
@@ -457,7 +477,13 @@ UndoSystem.save = class {
 		if (aspects.layers) {
 			this.layers = {};
 			aspects.layers.forEach(layer => {
-				let copy = layer.getUndoCopy(aspects.bitmap)
+				let tiles = aspects.paint_tiles;
+				let tiled = tiles && tiles.layer === layer;
+				let copy = layer.getUndoCopy(aspects.bitmap && !tiled);
+				if (tiled) {
+					// initEdit 时列表为空，finishEdit 复用同一组坐标读取重做数据。
+					copy.tiles = Array.from(tiles.origins.values(), ([x, y]) => readPaintTile(layer.ctx, x, y));
+				}
 				this.layers[layer.uuid] = copy;
 			})
 		}
@@ -826,7 +852,18 @@ UndoSystem.save = class {
 					let tex = Texture.all.find(tex => tex.uuid == this.layers[uuid].texture);
 					let layer = tex && tex.layers.find(l => l.uuid == uuid);
 					if (layer) {
-						layer.extend(this.layers[uuid]);
+						let copy = this.layers[uuid];
+						layer.extend(copy);
+						if (copy.tiles) {
+							for (let tile of copy.tiles) {
+								let pixels = tile.image_data;
+								if (!pixels) {
+									let bytes = Uint8ClampedArray.from(atob(tile.data), ch => ch.charCodeAt(0));
+									pixels = new ImageData(bytes, tile.width, tile.height);
+								}
+								layer.ctx.putImageData(pixels, tile.x, tile.y);
+							}
+						}
 						affected_textures.safePush(tex);
 					}
 				}
@@ -1081,6 +1118,22 @@ UndoSystem.save = class {
 		}
 		if (Modes.animate) {
 			Animator.preview();
+		}
+	}
+	capturePaintArea(ctx, x, y, width, height) {
+		let tiles = this.aspects.paint_tiles;
+		if (!tiles || tiles.layer.ctx !== ctx || width <= 0 || height <= 0) return;
+		let right = Math.min(x + width, ctx.canvas.width);
+		let bottom = Math.min(y + height, ctx.canvas.height);
+		let x0 = Math.floor(Math.max(0, x) / paint_tile_size) * paint_tile_size;
+		let y0 = Math.floor(Math.max(0, y) / paint_tile_size) * paint_tile_size;
+		for (let ty = y0; ty < bottom; ty += paint_tile_size) {
+			for (let tx = x0; tx < right; tx += paint_tile_size) {
+				let key = ty * ctx.canvas.width + tx;
+				if (tiles.origins.has(key)) continue;
+				this.layers[tiles.layer.uuid].tiles.push(readPaintTile(ctx, tx, ty));
+				tiles.origins.set(key, [tx, ty]);
+			}
 		}
 	}
 	addTexture(texture) {

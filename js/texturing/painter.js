@@ -250,7 +250,7 @@ export const Painter = {
 		if (data && data.element && !data.element.locked && data.face) {
 			var texture = Painter.getTextureToEdit(data.element.faces[data.face].getTexture());
 			if (!texture) return;
-			if (texture.img.naturalWidth + texture.img.naturalHeight == 0) return;
+			if (!texture.width || !texture.height) return;
 
 			let new_face;
 			let [x, y] = Painter.getCanvasToolPixelCoords(data.intersects[0].uv, texture);
@@ -348,7 +348,20 @@ export const Painter = {
 		
 		let undo_aspects = {selected_texture: true, bitmap: true};
 		if (texture.layers_enabled && texture.layers[0]) {
-			undo_aspects.layers = [texture.getActiveLayer()];
+			let layer = texture.getActiveLayer();
+			undo_aspects.layers = [layer];
+			// #451/452：3072² 图层每笔两份整图要 72 MiB。只对写入范围已知、
+			// 不会扩边的本地笔画分块，协作、插件笔刷和可变尺寸图层保留完整快照。
+			let tool = Toolbox.selected;
+			let can_tile = tool === BarItems.brush_tool || tool === BarItems.eraser || tool === BarItems.copy_brush ||
+				(tool === BarItems.fill_tool && ['face', 'element'].includes(BarItems.fill_mode.get()));
+			// 内置 edit_texture 只更新材质。插件额外监听或自绘时可能改写任意位置。
+			if (can_tile && !tool.brush?.draw && !(Blockbench.events.edit_texture?.length > 1) &&
+				!Project.EditSession && layer instanceof TextureLayer && !layer.in_limbo &&
+				layer.width * layer.height >= 1024 * 1024 && layer.width === texture.width && layer.height === texture.height &&
+				layer.offset[0] === 0 && layer.offset[1] === 0 && layer.scale[0] === 1 && layer.scale[1] === 1) {
+				undo_aspects.paint_tiles = {layer, origins: new Map()};
+			}
 		} else {
 			undo_aspects.textures = [texture];
 		}
@@ -467,7 +480,8 @@ export const Painter = {
 		}
 		if (Painter.brushChanges) {
 			Painter.current.textures.forEach(texture => {
-				texture.updateChangesAfterEdit();
+				let layer = Painter.stroke_undo_save?.aspects.paint_tiles?.layer;
+				texture.updateChangesAfterEdit({layer_composited: layer?.texture === texture});
 			})
 			Undo.finishEdit('Paint texture');
 			Painter.brushChanges = false;
@@ -487,6 +501,7 @@ export const Painter = {
 		if (Painter.paint_stroke_moved) preventContextMenu();
 		delete Painter.paint_stroke_moved;
 		delete Painter.current.alpha_matrix;
+		delete Painter.current.original_color_maps;
 		delete Painter.editing_area;
 		delete Painter.current.cached_canvases;
 		delete Painter.current.last_pixel;
@@ -561,7 +576,7 @@ export const Painter = {
 				]
 			}
 		} else {
-			rect = Painter.editing_area = [0, 0, texture.img.naturalWidth, texture.img.naturalHeight]
+			rect = Painter.editing_area = [0, 0, texture.width, texture.height]
 		}
 		Painter.current.uv_rects.set(uvTag, rect);
 		return rect;
@@ -624,24 +639,26 @@ export const Painter = {
 				}
 			}
 		}
-		ctx.save()
-
-		if (use_screen_projection && Toolbox.selected.id !== 'fill_tool') {
-			Painter.useBrush(texture, ctx, x, y, event);
-
-		} else {
-			ctx.beginPath();
-			let rect = Painter.editing_area || Painter.setupRectFromFace(uvTag, texture);
-			var [w, h] = [rect[2] - rect[0], rect[3] - rect[1]]
-			ctx.rect(rect[0], rect[1], w, h)
-
-			if (Toolbox.selected.id === 'fill_tool') {
-				Painter.useFilltool(texture, ctx, x, y, { rect, uvFactorX, uvFactorY, w, h })
+		ctx.save();
+		try {
+			if (use_screen_projection && Toolbox.selected.id !== 'fill_tool') {
+				Painter.useBrush(texture, ctx, x, y, event);
 			} else {
-				Painter.useBrush(texture, ctx, x, y, event)
+				ctx.beginPath();
+				let rect = Painter.editing_area || Painter.setupRectFromFace(uvTag, texture);
+				let w = rect[2] - rect[0], h = rect[3] - rect[1];
+				ctx.rect(rect[0], rect[1], w, h);
+				if (Toolbox.selected.id === 'fill_tool') {
+					Painter.useFilltool(texture, ctx, x, y, {rect, uvFactorX, uvFactorY, w, h});
+				} else {
+					Painter.useBrush(texture, ctx, x, y, event);
+				}
 			}
+		} finally {
+			// maskCanvas 的 save/restore 只覆盖选区，外层状态须由画笔和油漆桶共同归还。
+			ctx.restore();
+			Painter.editing_area = undefined;
 		}
-		Painter.editing_area = undefined;
 	},
 	useBrush(texture, ctx, x, y, event) {
 
@@ -740,7 +757,6 @@ export const Painter = {
 			}
 
 		}
-		ctx.restore();
 	},
 	getBrushDimensions(size = BarItems.slider_brush_size.get()) {
 		let aspect_ratio = BarItems.slider_brush_aspect_ratio.get();
@@ -988,12 +1004,10 @@ export const Painter = {
 							Math.roundTo(face.uv[3] * uvFactorY, 2)
 						)
 						let animation_offset = texture.currentFrame * texture.display_height;
-						ctx.rect(
-							Math.floor(face_rect.ax),
-							Math.floor(face_rect.ay) + animation_offset,
-							Math.ceil(face_rect.bx) - Math.floor(face_rect.ax),
-							Math.ceil(face_rect.by) - Math.floor(face_rect.ay)
-						)
+						let left = Math.floor(face_rect.ax), top = Math.floor(face_rect.ay);
+						let width = Math.ceil(face_rect.bx) - left, height = Math.ceil(face_rect.by) - top;
+						Painter.stroke_undo_save?.capturePaintArea(ctx, left, top + animation_offset, width, height);
+						ctx.rect(left, top + animation_offset, width, height);
 					}
 				}
 				ctx.fill()
@@ -1069,6 +1083,7 @@ export const Painter = {
 							}
 						}
 					}
+					Painter.stroke_undo_save?.capturePaintArea(ctx, bounds_min_x, bounds_min_y, bounds_max_x - bounds_min_x + 1, bounds_max_y - bounds_min_y + 1);
 					ctx.fill();
 				}
 			}
@@ -1087,6 +1102,7 @@ export const Painter = {
 			paintElement(element);
 
 		} else if (fill_mode === 'face' || fill_mode === 'element' || fill_mode === 'selection') {
+			Painter.stroke_undo_save?.capturePaintArea(ctx, rect[0], rect[1], w, h);
 			texture.selection.maskCanvas(ctx, offset);
 			ctx.fill();
 			ctx.restore();
@@ -1268,6 +1284,7 @@ export const Painter = {
 					changes = true;
 				}
 				if (changes) {
+					Painter.stroke_undo_save?.capturePaintArea(ctx, local_x, local_y, scan_w, scan_h);
 					ctx.putImageData(arr, local_x, local_y);
 				}
 			}
@@ -1283,8 +1300,8 @@ export const Painter = {
 			if (Toolbox.selected.id == 'gradient_tool') even_brush_size = true;
 			if (mirror_element instanceof Cube) {
 	
-				let uvFactorX = 1 / texture.getUVWidth() * texture.img.naturalWidth;
-				let uvFactorY = 1 / texture.getUVHeight() * texture.img.naturalHeight;
+				let uvFactorX = 1 / texture.getUVWidth() * texture.width;
+				let uvFactorY = 1 / texture.getUVHeight() * texture.height;
 	
 				let fkey = Painter.current.face;
 				let side_face = (symmetry_axes[0] && (fkey === 'west' || fkey === 'east'))
@@ -1656,6 +1673,7 @@ export const Painter = {
 					position: [end_x - offset[0], end_y - offset[1]]
 				};
 				if (length == 1 && Painter.current.last_pixel && Painter.current.last_pixel.direction && direction && Painter.current.last_pixel.direction != direction) {
+					Painter.stroke_undo_save?.capturePaintArea(ctx, ...Painter.current.last_pixel.position, 1, 1);
 					ctx.putImageData(Painter.current.last_pixel.image_data, ...Painter.current.last_pixel.position);
 					delete Painter.current.last_pixel;
 				} else {
@@ -2234,11 +2252,11 @@ export const Painter = {
 		let even_brush_size = BarItems.slider_brush_size.get()%2 == 0 && Toolbox.selected.brush?.offset_even_radius && Condition(Toolbox.selected.brush?.floor_coordinates);
 		if (Toolbox.selected.id == 'gradient_tool') even_brush_size = true;
 
-		let getUVFactorX = (element) => (element instanceof Cube ? texture.img.naturalWidth : texture.width) / texture.getUVWidth();
-		let getUVFactorY = (element) => (element instanceof Cube ? texture.img.naturalHeight : texture.height) / texture.getUVHeight();
+		let uvFactorX = texture.width / texture.getUVWidth();
+		let uvFactorY = texture.height / texture.getUVHeight();
 		let source_uv = [
-			(even_brush_size ? x : x + 0.5) / getUVFactorX(source_element),
-			(even_brush_size ? y : y + 0.5) / getUVFactorY(source_element)
+			(even_brush_size ? x : x + 0.5) / uvFactorX,
+			(even_brush_size ? y : y + 0.5) / uvFactorY
 		];
 
 		// 源点与源法线必须使用同一帧的世界矩阵；直接修改 TRS 后 localToWorld 不会自行刷新。
@@ -2298,8 +2316,8 @@ export const Painter = {
 						mapping.lerp[1] < -tolerance_y || mapping.lerp[1] > 1 + tolerance_y) continue;
 
 					let point_on_uv = [
-						mapping.uv[0] * getUVFactorX(element),
-						mapping.uv[1] * getUVFactorY(element)
+						mapping.uv[0] * uvFactorX,
+						mapping.uv[1] * uvFactorY
 					];
 					if (Condition(Toolbox.selected.brush?.floor_coordinates)) {
 						if (even_brush_size) {
@@ -2358,8 +2376,8 @@ export const Painter = {
 					if (!uv_result) continue;
 
 					let point_on_uv = [
-						uv_result[0] * getUVFactorX(element),
-						uv_result[1] * getUVFactorY(element)
+						uv_result[0] * uvFactorX,
+						uv_result[1] * uvFactorY
 					];
 					if (Condition(Toolbox.selected.brush?.floor_coordinates)) {
 						if (even_brush_size) {
@@ -2507,8 +2525,9 @@ export const Painter = {
 		}
 	},
 	getCanvasToolPixelCoords(uv_point, texture) {
-		let x = uv_point.x * texture.img.naturalWidth;
-		let y = (1-uv_point.y) * texture.img.naturalHeight;
+		// #452：预览图解码期间 naturalWidth/Height 可能为 0，绘制坐标始终以贴图像素尺寸为准。
+		let x = uv_point.x * texture.width;
+		let y = (1-uv_point.y) * texture.height;
 		let brush_config = Toolbox.selected.brush;
 		if (!brush_config || Condition(brush_config.floor_coordinates)) {
 			let offset = BarItems.slider_brush_size.get()%2 == 0 && brush_config?.offset_even_radius ? 0.5 : 0;
@@ -2569,6 +2588,7 @@ export const Painter = {
 			}
 		}
 		if (changes) {
+			Painter.stroke_undo_save?.capturePaintArea(ctx, local_x, local_y, w, h);
 			ctx.putImageData(arr, local_x, local_y);
 		}
 	},
@@ -2880,8 +2900,8 @@ export const Painter = {
 			}
 
 			let coords = [
-				Math.floor(intersect.uv.x * texture.img.naturalWidth),
-				Math.floor((1-intersect.uv.y) * texture.img.naturalHeight),
+				Math.floor(intersect.uv.x * texture.width),
+				Math.floor((1-intersect.uv.y) * texture.height),
 			];
 			if (coords[0] < 0 || coords[0] >= texture.width || coords[1] < 0 || coords[1] >= texture.height) return;
 			bounds[0] = Math.min(bounds[0], coords[0]);

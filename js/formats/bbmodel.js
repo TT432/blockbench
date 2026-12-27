@@ -309,6 +309,8 @@ var codec = new Codec('project', {
 		model.textures = [];
 		Texture.all.forEach(tex => {
 			let t = tex.getSaveCopy();
+			// 跨窗口传递撤销历史时，图层快照仍按原 uuid 查找目标图层。
+			if (options.history && t.layers) t.layers.forEach((layer, i) => layer.uuid = tex.layers[i].uuid);
 			handleAssetPath(t, 'path', 'relative_path');
 			if (options.bitmaps != false && (Settings.get('embed_textures') || options.backup || options.bitmaps == true)) {
 				t.source = tex.getDataURL()

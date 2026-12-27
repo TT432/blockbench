@@ -152,7 +152,7 @@ export const UVEditor = {
 		} else if (event.which <= 1 || event.pointerType === 'pen' || Keybinds.extra.paint_secondary_color.keybind.isTriggered(event) || (event.touches && event.touches.length == 1)) {
 			var new_face;
 			var {x, y} = UVEditor.getBrushCoordinates(event, texture);
-			if (texture.img.naturalWidth + texture.img.naturalHeight == 0) return;
+			if (!texture.width || !texture.height) return;
 
 			let interval = Toolbox.selected.brush?.interval || 1;
 			let delta = [x - Painter.current.x, y - Painter.current.y];
@@ -4579,7 +4579,7 @@ Interface.definePanels(function() {
 				startTextureSelection(x, y, event) {
 					let texture = UVEditor.texture;
 					if (!texture) return;
-					if (texture.img.naturalWidth + texture.img.naturalHeight == 0) return;
+					if (!texture.width || !texture.height) return;
 					if (!texture.selected) texture.select();
 
 					let clicked_val = texture.selection.get(Math.floor(x), Math.floor(y));
@@ -4704,10 +4704,10 @@ Interface.definePanels(function() {
 								if (y < start_y) start_y_here++;
 							}
 							if (x === Painter.current.x && y === Painter.current.y) return;
-							Painter.current.x = x = Math.clamp(x, 0, UVEditor.texture.img.naturalWidth);
-							Painter.current.y = y = Math.clamp(y, 0, UVEditor.texture.img.naturalHeight);
-							start_x_here = Math.clamp(start_x_here, 0, UVEditor.texture.img.naturalWidth);
-							start_y_here = Math.clamp(start_y_here, 0, UVEditor.texture.img.naturalHeight);
+							Painter.current.x = x = Math.clamp(x, 0, UVEditor.texture.width);
+							Painter.current.y = y = Math.clamp(y, 0, UVEditor.texture.height);
+							start_x_here = Math.clamp(start_x_here, 0, UVEditor.texture.width);
+							start_y_here = Math.clamp(start_y_here, 0, UVEditor.texture.height);
 						
 							calcrect = getRectangle(start_x_here, start_y_here, x, y);
 							if (!calcrect.x && !calcrect.y) return;
@@ -4844,10 +4844,10 @@ Interface.definePanels(function() {
 									max_x = Math.max(point[0], max_x);
 									max_y = Math.max(point[1], max_y);
 								}
-								min_x = Math.clamp(min_x, 0, UVEditor.texture.img.naturalWidth);
-								min_y = Math.clamp(min_y, 0, UVEditor.texture.img.naturalHeight);
-								max_x = Math.clamp(max_x, 0, UVEditor.texture.img.naturalWidth);
-								max_y = Math.clamp(max_y, 0, UVEditor.texture.img.naturalHeight);
+								min_x = Math.clamp(min_x, 0, UVEditor.texture.width);
+								min_y = Math.clamp(min_y, 0, UVEditor.texture.height);
+								max_x = Math.clamp(max_x, 0, UVEditor.texture.width);
+								max_y = Math.clamp(max_y, 0, UVEditor.texture.height);
 								for (let x = Math.floor(min_x); x < max_x; x++) {
 									for (let y = Math.floor(min_y); y < max_y; y++) {
 										let is_inside = pointInPolygon([x+0.5, y+0.5], selection_polygon);
@@ -5216,7 +5216,7 @@ Interface.definePanels(function() {
 								<label>{{ face_names[key] }}</label>
 
 								<div class="face_properties_texture" :face_texture="face_texture = mappable_elements[0].faces[key].getTexture()" @click="openFaceTextureMenu($event)">
-									<img :src="face_texture.source" class="texture_icon" width="32px" height="32px" alt="" v-if="face_texture && face_texture.show_icon" />
+									<img :src="face_texture.preview_source" class="texture_icon" width="32px" height="32px" alt="" v-if="face_texture && face_texture.show_icon" />
 									<div class="texture_dummy_icon" v-else></div>
 									{{ face_texture ? face_texture.name : '${tl('menu.cube.texture.blank')}' }}
 								</div>
