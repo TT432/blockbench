@@ -34,6 +34,51 @@ function getTextureResizeUVTargets(texture) {
 	return elements.length ? elements : null;
 }
 
+// #451：整张、原尺寸、无混合的唯一像素图层才与合成结果等价。
+function isDirectPaintLayer(texture, layer) {
+	return texture.layers.length === 1 && texture.layers[0] === layer &&
+		layer instanceof TextureLayer && layer.visible && layer.opacity === 100 && layer.blend_mode === 'default' &&
+		layer.offset[0] === 0 && layer.offset[1] === 0 && layer.scale[0] === 1 && layer.scale[1] === 1 &&
+		layer.width === texture.width && layer.height === texture.height &&
+		texture.canvas.width === texture.width && texture.canvas.height === texture.height;
+}
+
+// 只给已有上一版完整贴图的视口补块。未打开的分屏、截图渲染器和刚恢复的
+// WebGL 上下文保留旧版本号，下次使用时由 Three 从完整画布上传。
+function uploadPaintTiles(texture, patches) {
+	let map = texture.getOwnMaterial().map;
+	let updated = [];
+	if (map.image === texture.canvas && map.width === texture.width && map.height === texture.height &&
+		map.format === THREE.RGBAFormat && map.type === THREE.UnsignedByteType &&
+		!map.generateMipmaps && !map.mipmaps.length && !map.onUpdate) {
+		let source = new THREE.Texture();
+		let position = new THREE.Vector2();
+		for (let preview of Preview.all) {
+			if (!preview.canvas.isConnected) continue;
+			let renderer = preview.renderer;
+			let {isWebGL2, maxTextureSize} = renderer.capabilities;
+			if (!isWebGL2 || Math.max(texture.width, texture.height) > maxTextureSize || renderer.getContext().isContextLost()) continue;
+			let cache = renderer.properties.get(map);
+			if (!cache.__webglTexture || cache.__version !== map.version) continue;
+			try {
+				for (let {x, y, pixels} of patches) {
+					source.image = pixels;
+					position.set(x, map.flipY ? texture.height - y - pixels.height : y);
+					renderer.copyTextureToTexture(position, source, map);
+				}
+				updated.push(cache);
+			} catch (error) {
+				// 不确认已更新，下一帧从完整画布恢复，不能因此中断笔画和撤销。
+				console.warn('Falling back to a full texture upload', error);
+			}
+		}
+	}
+	// Three r129 的 copyTextureToTexture 不递增版本。只同步已成功补块的缓存，
+	// 否则 setTexture2D 会在本帧再执行一次整图上传。
+	map.needsUpdate = true;
+	for (let cache of updated) cache.__version = map.version;
+}
+
 //Textures
 export class Texture {
 	constructor(data, uuid) {
@@ -393,6 +438,11 @@ export class Texture {
 			copy.layers = this.layers.map(layer => {
 				return layer.getSaveCopy();
 			})
+			// 收笔后立刻保存或备份时，复用本次刚编码的原图层，不再同步编码相同的画布。
+			if (this._static.properties.pending_source && isDirectPaintLayer(this, this.layers[0])) {
+				this.source = copy.layers[0].data_url;
+				this.updateImageFromCanvas();
+			}
 		}
 		if (bitmap || this.internal) {
 			copy.source = this.source
@@ -2261,8 +2311,23 @@ export class Texture {
 		this.saved = false;
 		return this;
 	}
-	updateLayerChanges(update_data_url) {
+	updateLayerChanges(update_data_url, paint_tiles) {
 		if (!this.layers_enabled || this.width == 0) return this;
+		// 每次最多上传 64 个 64×64 的块（1 MiB）。更大范围的修改、撤销和图层结构变更
+		// 仍走完整合成，避免过多小上传。
+		if (!update_data_url && paint_tiles?.dirty.size && paint_tiles.dirty.size <= 64 &&
+			isDirectPaintLayer(this, paint_tiles.layer)) {
+			let patches = [];
+			for (let [x, y, w, h] of paint_tiles.dirty) {
+				let pixels = paint_tiles.layer.ctx.getImageData(x, y, w, h);
+				this.ctx.putImageData(pixels, x, y);
+				patches.push({x, y, pixels});
+			}
+			if (!Format.image_editor) uploadPaintTiles(this, patches);
+			if (UVEditor.vue.texture == this) UVEditor.updateOverlayCanvas();
+			this.refreshTranslucency();
+			return;
+		}
 		this.canvas.width = this.width;
 		this.canvas.height = this.height;
 		for (let layer of this.layers) {

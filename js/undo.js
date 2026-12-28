@@ -1130,9 +1130,13 @@ UndoSystem.save = class {
 		for (let ty = y0; ty < bottom; ty += paint_tile_size) {
 			for (let tx = x0; tx < right; tx += paint_tile_size) {
 				let key = ty * ctx.canvas.width + tx;
-				if (tiles.origins.has(key)) continue;
-				this.layers[tiles.layer.uuid].tiles.push(readPaintTile(ctx, tx, ty));
-				tiles.origins.set(key, [tx, ty]);
+				if (!tiles.origins.has(key)) {
+					let tile = readPaintTile(ctx, tx, ty);
+					this.layers[tiles.layer.uuid].tiles.push(tile);
+					tiles.origins.set(key, [tx, ty, tile.image_data.width, tile.image_data.height]);
+				}
+				// 撤销只需每笔首次写入前的快照；预览还要刷新本次移动重访的块。
+				tiles.dirty.add(tiles.origins.get(key));
 			}
 		}
 	}

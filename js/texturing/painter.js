@@ -143,9 +143,16 @@ export const Painter = {
 		}
 
 		if (options.no_undo && options.use_cache) {
-			texture.updateLayerChanges();
-			let map = texture.getOwnMaterial().map;
-			map.needsUpdate = true;
+			if (texture.layers_enabled) {
+				let tiles = Painter.stroke_undo_save?.aspects.paint_tiles;
+				if (tiles?.layer.ctx !== ctx) tiles = undefined;
+				if (tiles && !tiles.dirty.size) return;
+				texture.updateLayerChanges(false, tiles);
+				tiles?.dirty.clear();
+			}
+			if (!texture.layers_enabled || Format.image_editor) {
+				texture.getOwnMaterial().map.needsUpdate = true;
+			}
 			UVEditor.vue.updateTextureCanvas();
 		} else {
 			texture.updateChangesAfterEdit();
@@ -360,7 +367,7 @@ export const Painter = {
 				!Project.EditSession && layer instanceof TextureLayer && !layer.in_limbo &&
 				layer.width * layer.height >= 1024 * 1024 && layer.width === texture.width && layer.height === texture.height &&
 				layer.offset[0] === 0 && layer.offset[1] === 0 && layer.scale[0] === 1 && layer.scale[1] === 1) {
-				undo_aspects.paint_tiles = {layer, origins: new Map()};
+				undo_aspects.paint_tiles = {layer, origins: new Map(), dirty: new Set()};
 			}
 		} else {
 			undo_aspects.textures = [texture];
@@ -501,6 +508,7 @@ export const Painter = {
 		if (Painter.paint_stroke_moved) preventContextMenu();
 		delete Painter.paint_stroke_moved;
 		delete Painter.current.alpha_matrix;
+		delete Painter.current.filled_cubes;
 		delete Painter.current.original_color_maps;
 		delete Painter.editing_area;
 		delete Painter.current.cached_canvases;
@@ -987,6 +995,22 @@ export const Painter = {
 			if (Painter.lock_alpha) {
 				ctx.globalCompositeOperation = 'source-atop';
 			}
+		}
+
+		// #451：拖过同一方块时，不透明的普通元素填充只需一次。按实际目标去重，
+		// 镜像落到新方块时仍会绘制；半透明、混色、选区和跨图层操作保留逐次叠色。
+		if (fill_mode === 'element' && element instanceof Cube && b_opacity === 1 &&
+			!Painter.erase_mode && !Painter.lock_alpha && blend_mode === 'default' &&
+			!texture.selection.is_custom && Outliner.selected.length <= 1 &&
+			Painter.stroke_undo_save?.aspects.paint_tiles?.layer.ctx === ctx) {
+			let filled = Painter.current.filled_cubes;
+			if (!filled || filled.color !== ctx.fillStyle || filled.frame !== texture.currentFrame) {
+				filled = Painter.current.filled_cubes = {color: ctx.fillStyle, frame: texture.currentFrame, cubes: new Set()};
+			}
+			if (filled.cubes.has(element)) return;
+			filled.cubes.add(element);
+		} else {
+			delete Painter.current.filled_cubes;
 		}
 
 		function paintElement(element) {

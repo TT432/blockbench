@@ -1,6 +1,7 @@
 import { Filesystem } from "../file_system";
 import { FormResultValue } from "../interface/form";
 import { CSS3DObject } from "../lib/CSS3DRenderer";
+import { Vue } from "../lib/libs";
 import { clipboard, nativeImage } from "../native_apis";
 import { addEventListeners, getAverageRGB } from "../util/util";
 import { Preview } from "./preview";
@@ -132,7 +133,8 @@ export class ReferenceImage {
 			this.crop_wrapper.append(this.img);
 		}
 		this.node.append(this.crop_wrapper);
-		this.scene_object = new CSS3DObject(this.node);
+		// #451：参考图属性仍由 Vue 跟踪，避免沿 3D 对象的 parent 递归观察整个共享场景。
+		this.scene_object = Vue.markRaw(new CSS3DObject(this.node));
 		switch (Format.forward_direction) {
 			case '-z': this.plane_rotation[1] = 180; this.plane_position[2] = Format.block_size; break;
 			case '+z': this.plane_rotation[1] = 0; this.plane_position[2] = -Format.block_size; break;

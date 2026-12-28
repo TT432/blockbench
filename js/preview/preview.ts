@@ -4,7 +4,7 @@ import StateMemory from "../util/state_memory";
 import { ConfigDialog } from '../interface/dialog';
 import { getFaceKeyFromIndex, isTouchEvent, toSnakeCase } from '../util/util';
 import { electron, ipcRenderer } from '../native_apis';
-import { Pressing } from '../misc';
+import { Pressing, updateSelection } from '../misc';
 import { CSS3DRenderer } from '../lib/CSS3DRenderer';
 import { PointerTarget } from '../interface/pointer_target';
 import { unselectInterface } from '../interface/interface';
@@ -600,8 +600,9 @@ export class Preview {
 		let tool = Toolbox.selected;
 		var objects = []
 		Outliner.elements.forEach(element => {
+			if (element.visibility === false) return;
 			let mesh = element.mesh;
-			if (element.visibility === false || (mesh && mesh.visible == false)) return;
+			if (mesh && mesh.visible == false) return;
 			if (element.locked === true && !tool.click_locked_elements) return;
 			if (mesh && 'geometry' in mesh) {
 				objects.push(mesh);
@@ -1182,6 +1183,11 @@ export class Preview {
 
 				} else if (!Animator.open) {
 
+					// #451：普通绘画单选只改变前后两个方块。选组、多选或已有待处理的选择仍全量同步。
+					let paint_selection = Modes.paint && Toolbox.selected.paintTool && !block_select && !multi_select && !group_select &&
+						data.element instanceof Cube && !TickUpdates.selection && Outliner.selected.length <= 1 &&
+						!Group.multi_selected.length && !Group.all.some(group => group.selected)
+						? Outliner.selected.slice() : undefined;
 					if (data.element instanceof Mesh && select_mode == 'face') {
 						if (!data.element.selected) data.element.select(event);
 
@@ -1365,7 +1371,7 @@ export class Preview {
 					} else {
 						data.element.select(event)
 					}
-					updateSelection();
+					updateSelection({paint_selection});
 				} else {
 					data.element.select(event);
 				}
@@ -1509,7 +1515,10 @@ export class Preview {
 		// 上逐次射线拾取与全量 highlight 属性重传会挤占帧时间，表现为高频短掉帧。
 		// 松手后的下一次 mousemove 会立刻恢复正常的悬停反馈。
 		if (this.controls.navigating) return;
-		let data = this.raycast(event);
+		// 油漆桶没有笔刷轮廓，方块的悬停高亮仅用于编辑模式。落笔仍由 pointer 事件拾取。
+		let skip_pick = Modes.paint && Toolbox.selected === BarItems.fill_tool && !Toolbox.selected.onCanvasMouseMove &&
+			Outliner.elements.every(element => element instanceof Cube);
+		let data = !skip_pick && this.raycast(event);
 		if (Settings.get('highlight_cubes')) {
 			Canvas.updateCubeHighlights(data && data.element);
 		}

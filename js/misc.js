@@ -107,7 +107,12 @@ export function updateNslideValues() {
 export function updateSelection(options = {}) {
 	if (!Project) return;
 	let selected_elements_set = new Set(Project.selected_elements);
+	// #451：只缩小轮廓与大纲的刷新范围。保留选择校验、UV、工具栏和插件通知。
+	let paint_cubes = options?.paint_selection && !Cube.preview_controller.events.update_selection?.length &&
+		!Blockbench.events.canvas_select?.length && !Blockbench.events.added_to_selection?.length
+		? new Set([...options.paint_selection, ...selected_elements_set]) : null;
 	Project.elements.forEach(obj => {
+		if (paint_cubes && !(obj instanceof Cube)) paint_cubes = null;
 		// 反馈#254：锁定判断须覆盖「所在祖先组锁定」的情形；锁定节点一律移出选择集
 		let locked = obj.isEffectivelyLocked();
 		let in_set = selected_elements_set.has(obj);
@@ -116,6 +121,7 @@ export function updateSelection(options = {}) {
 		if (included && !obj.selected) {
 			obj.markAsSelected()
 		} else if (!included && obj.selected) {
+			paint_cubes?.add(obj);
 			obj.unselect()
 			if (UVEditor.selected_element_faces[obj.uuid]) {
 				delete UVEditor.selected_element_faces[obj.uuid];
@@ -163,7 +169,7 @@ export function updateSelection(options = {}) {
 	}
 	UVEditor.vue._computedWatchers.mappable_elements.run();
 
-	Project.elements.forEach(element => {
+	(paint_cubes || Project.elements).forEach(element => {
 		if (element.preview_controller.updateSelection) {
 			element.preview_controller.updateSelection(element);
 		}
@@ -240,7 +246,11 @@ export function updateSelection(options = {}) {
 	BARS.updateConditions();
 	MenuBar.update()
 	// #87：selected/visibility 的大纲 DOM 状态走命令式同步（不经 Vue 响应式）
-	Outliner.syncAllNodeDomStates();
+	if (paint_cubes) {
+		paint_cubes.forEach(cube => Outliner.syncNodeDomState(cube));
+	} else {
+		Outliner.syncAllNodeDomStates();
+	}
 	delete TickUpdates.selection;
 	Blockbench.dispatchEvent('update_selection');
 }
