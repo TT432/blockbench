@@ -10,6 +10,15 @@ interface ChangelogEntry {
 
 const COMMUNITY_CHANGELOG: ChangelogEntry[] = [
 	{
+		version: '5.4.43',
+		date: '2026-12-28',
+		changes: [
+			'减少含 3D 参考图的大型模型在绘画时的卡顿，隐藏参考图的工程也能受益（#451）',
+			'加快大贴图上的画笔、橡皮擦和镜像涂色（#451）',
+			'用油漆桶的「元素」模式拖动涂色时，跳过同一方块上重复的不透明填充，保留半透明颜色的逐次叠加（#451）',
+		],
+	},
+	{
 		version: '5.4.42',
 		date: '2026-12-27',
 		changes: [
